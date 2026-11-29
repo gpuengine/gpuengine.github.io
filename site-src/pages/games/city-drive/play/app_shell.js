@@ -5,7 +5,6 @@ const IMMERSIVE_PEEK_MILLISECONDS = 2400;
 const FRAME_PACING_TOLERANCE_MILLISECONDS = 3;
 const MAX_FRAME_SECONDS = 0.05;
 const RENDER_SCALE_CHECK_SECONDS = 2.0;
-const MIN_RENDER_SCALE = 0.55;
 const SLOW_FRAME_RATIO = 1.25;
 const FAST_FRAME_RATIO = 1.035;
 const RENDER_SCALE_STEP_DOWN = 0.88;
@@ -15,12 +14,13 @@ const FRAME_TIME_SMOOTHING = 0.05;
 const MIN_CANVAS_WIDTH_PIXELS = 320;
 const MIN_CANVAS_HEIGHT_PIXELS = 180;
 const PERFORMANCE_PROFILE_STORAGE_KEY = "slow-horizons-performance-profile";
+const SLOW_STARTUP_MILLISECONDS = 2000;
 
 const BATTERY_FRAME_INTERVAL_MILLISECONDS = 1000 / 45;
 
 const PERFORMANCE_PROFILES = Object.freeze({
-  cool: { frameIntervalMilliseconds: 1000 / 30, maxDevicePixelRatio: 1.0, powerPreference: "low-power", renderQuality: "cool", label: "Cool:ON" },
-  full: { frameIntervalMilliseconds: 1000 / 60, maxDevicePixelRatio: 1.5, powerPreference: "high-performance", renderQuality: "full", label: "Cool:OFF" }
+  cool: { frameIntervalMilliseconds: 1000 / 30, maxDevicePixelRatio: 1.0, minRenderScale: 0.5, powerPreference: "low-power", renderQuality: "cool", label: "Cool:ON" },
+  full: { frameIntervalMilliseconds: 1000 / 60, maxDevicePixelRatio: 1.5, minRenderScale: 0.55, powerPreference: "high-performance", renderQuality: "full", label: "Cool:OFF" }
 });
 
 const shell = {
@@ -38,6 +38,38 @@ function readSavedPerformanceProfileName() {
   } catch {
     return "full";
   }
+}
+
+function hasSavedPerformanceProfile() {
+  try {
+    return localStorage.getItem(PERFORMANCE_PROFILE_STORAGE_KEY) !== null;
+  } catch {
+    return false;
+  }
+}
+
+function saveCoolProfileAndReload() {
+  try {
+    localStorage.setItem(PERFORMANCE_PROFILE_STORAGE_KEY, "cool");
+    if (localStorage.getItem(PERFORMANCE_PROFILE_STORAGE_KEY) !== "cool") return;
+  } catch {
+    return;
+  }
+  location.reload();
+}
+
+function watchForSlowStartup(startup) {
+  if (hasSavedPerformanceProfile() || document.hidden) return;
+  let wasHiddenDuringStartup = false;
+  const noteHidden = () => {
+    if (document.hidden) wasHiddenDuringStartup = true;
+  };
+  document.addEventListener("visibilitychange", noteHidden);
+  setTimeout(() => {
+    document.removeEventListener("visibilitychange", noteHidden);
+    if (startup.hasFinished || wasHiddenDuringStartup) return;
+    saveCoolProfileAndReload();
+  }, SLOW_STARTUP_MILLISECONDS);
 }
 
 function activePerformanceProfile() {
@@ -133,9 +165,26 @@ function bindShellControls(shellServices) {
   document.getElementById("btn-performance").addEventListener("click", togglePerformanceProfile);
   document.getElementById("btn-immersive").addEventListener("click", () => toggleImmersiveMode(true));
   document.getElementById("btn-restore-ui").addEventListener("click", () => toggleImmersiveMode(false));
+  bindButtonSounds(sound);
 
   bindShellKeyboard(shellServices);
   bindCanvasTouchMovement({ canvas, onTouchStart: triggerImmersivePeek });
+}
+
+function bindButtonSounds(sound) {
+  document.addEventListener("pointerdown", (event) => {
+    if (isOnSceneryControl(event)) sound.playButtonPress();
+  });
+  document.addEventListener("click", (event) => {
+    if (!isOnSceneryControl(event)) return;
+    const isKeyboardActivation = event.detail === 0;
+    if (isKeyboardActivation) sound.playButtonTap();
+    else sound.playButtonRelease();
+  });
+}
+
+function isOnSceneryControl(event) {
+  return event.composedPath().some(element => element.classList && element.classList.contains("scenery-ctrl"));
 }
 
 function showStartupFailure(message) {
@@ -150,6 +199,8 @@ window.addEventListener("load", async () => {
   let renderScale = 1.0;
   let averageFrameSeconds = activeTargetFrameSeconds();
   let secondsSinceScaleCheck = 0;
+  const startup = { hasFinished: false };
+  watchForSlowStartup(startup);
 
   function handleResize() {
     const pixelRatio = Math.min(window.devicePixelRatio || 1, activePerformanceProfile().maxDevicePixelRatio) * renderScale;
@@ -172,6 +223,7 @@ window.addEventListener("load", async () => {
       leafAtlasMipChainReady: foliageAssetsReady.then(foliageAssets => foliageAssets.leafAtlasMipChain)
     });
   } catch (error) {
+    startup.hasFinished = true;
     showStartupFailure(error.message);
     return;
   }
@@ -211,7 +263,8 @@ window.addEventListener("load", async () => {
 
   function animate(now) {
     requestAnimationFrame(animate);
-    if (now - lastTime < activeFrameIntervalMilliseconds() - FRAME_PACING_TOLERANCE_MILLISECONDS) return;
+    const isPacedFrameDue = now - lastTime >= activeFrameIntervalMilliseconds() - FRAME_PACING_TOLERANCE_MILLISECONDS;
+    if (hasStartupWorldLoaded && !isPacedFrameDue) return;
     const dt = Math.min((now - lastTime) * 0.001, MAX_FRAME_SECONDS);
     lastTime = now;
 
@@ -221,6 +274,7 @@ window.addEventListener("load", async () => {
         return;
       }
       hasStartupWorldLoaded = true;
+      startup.hasFinished = true;
     }
     adaptRenderScale(dt);
     environment.time += dt;
@@ -254,7 +308,7 @@ async function watchBatteryPower(onChange) {
 
 function chooseRenderScale(averageFrameSeconds, renderScale) {
   const targetFrameSeconds = activeTargetFrameSeconds();
-  if (averageFrameSeconds > targetFrameSeconds * SLOW_FRAME_RATIO) return Math.max(MIN_RENDER_SCALE, renderScale * RENDER_SCALE_STEP_DOWN);
+  if (averageFrameSeconds > targetFrameSeconds * SLOW_FRAME_RATIO) return Math.max(activePerformanceProfile().minRenderScale, renderScale * RENDER_SCALE_STEP_DOWN);
   if (averageFrameSeconds < targetFrameSeconds * FAST_FRAME_RATIO) return Math.min(1.0, renderScale * RENDER_SCALE_STEP_UP);
   return renderScale;
 }

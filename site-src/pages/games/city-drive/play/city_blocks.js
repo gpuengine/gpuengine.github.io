@@ -21,8 +21,8 @@ const CROSSWALK_SEGMENT_INDEX = 0;
 const MID_BLOCK_CROSSING_SEGMENT_INDEX = 9;
 const MID_BLOCK_CROSSING_BLOCK_INTERVAL = 3;
 const INTERSECTION_LAST_SEGMENT_INDEX = 2;
-const STREET_ROAD_HALF_WIDTH_METERS = 5.6;
-const BOULEVARD_ROAD_HALF_WIDTH_METERS = 8.4;
+const STREET_ROAD_HALF_WIDTH_METERS = 7.0;
+const BOULEVARD_ROAD_HALF_WIDTH_METERS = 10.5;
 const BOULEVARD_TAPER_SEGMENTS = 3.0;
 const BOULEVARD_TAPER_IN_FIRST_SEGMENT_INDEX = 15;
 const NO_OVER_BRIDGE = -1;
@@ -35,34 +35,37 @@ const OPEN_FIELD_STYLE_COUNT = 4;
 function getManhattanBlockInfo(segmentIndex, edge = null) {
   const indexInBlock = ((segmentIndex % MANHATTAN_BLOCK_PERIOD) + MANHATTAN_BLOCK_PERIOD) % MANHATTAN_BLOCK_PERIOD;
   const blockNumber = Math.floor(segmentIndex / MANHATTAN_BLOCK_PERIOD);
-  const isIntersection = (indexInBlock <= INTERSECTION_LAST_SEGMENT_INDEX);
-  const isCrosswalk = indexInBlock === CROSSWALK_SEGMENT_INDEX;
+  const isSharpBend = isNodeIndexInSharpBend(edge, segmentIndex);
+  const isIntersection = !blockTouchesSharpBend(edge, blockNumber) && (indexInBlock <= INTERSECTION_LAST_SEGMENT_INDEX);
+  const isCrosswalk = isIntersection && indexInBlock === CROSSWALK_SEGMENT_INDEX;
 
+  const isGardenDrive = !!edge && !!edge.isGardenDrive;
   const blockKinds = classifyBlocksOnEdge(edge);
   const isEndBlock = blockKinds.isEndBlock(blockNumber);
   const district = districtAt(edge ? edge.districtIndex : DEFAULT_DISTRICT_INDEX);
-  const pavementStyle = pickFromList(district.pavementStyles, seededRandom(blockNumber * 3.17 + 0.5));
+  const architecture = frontageDistrictForBlock(blockNumber, district);
+  const pavementStyle = pickFromList(architecture.pavementStyles, seededRandom(blockNumber * 3.17 + 0.5));
 
-  const isWideBoulevardBlock = blockKinds.isWideBoulevardBlock(blockNumber);
-  const boulevardBlend = boulevardBlendAt(blockKinds, blockNumber, indexInBlock);
+  const isWideBoulevardBlock = !isGardenDrive && blockKinds.isWideBoulevardBlock(blockNumber);
+  const boulevardBlend = isGardenDrive ? 0.0 : boulevardBlendAt(blockKinds, blockNumber, indexInBlock);
   const roadHalfWidth = lerp(STREET_ROAD_HALF_WIDTH_METERS, BOULEVARD_ROAD_HALF_WIDTH_METERS, boulevardBlend);
 
-  const isOrdinaryBlock = !isEndBlock;
-  const overBridgeStyle = isOrdinaryBlock && !isIntersection ? overBridgeStyleAt(blockNumber, indexInBlock) : NO_OVER_BRIDGE;
+  const isOrdinaryBlock = !isEndBlock && !isSharpBend;
+  const overBridgeStyle = isOrdinaryBlock && !isIntersection && !isGardenDrive ? overBridgeStyleAt(blockNumber, indexInBlock) : NO_OVER_BRIDGE;
 
-  const isWaterBlock = isOrdinaryBlock && (blockNumber % 9 === 4);
+  const isWaterBlock = isOrdinaryBlock && !blockTouchesSharpBend(edge, blockNumber) && (blockNumber % 9 === 4);
   const waterSide = (Math.floor(blockNumber / 6) % 2 === 0) ? 1 : -1;
   const waterStyle = Math.floor(blockNumber / 6) % 3;
   const leftIsValley = isWaterBlock && (waterSide < 0);
   const rightIsValley = isWaterBlock && (waterSide > 0);
 
-  const leftIsPark = isOrdinaryBlock && !leftIsValley && (blockNumber % 5 === 1);
-  const rightIsPark = isOrdinaryBlock && !rightIsValley && (blockNumber % 7 === 3);
+  const leftIsPark = !isSharpBend && !leftIsValley && (isGardenDrive || (isOrdinaryBlock && blockNumber % 5 === 1));
+  const rightIsPark = !isSharpBend && !rightIsValley && (isGardenDrive || (isOrdinaryBlock && blockNumber % 7 === 3));
   const parkTheme = blockNumber % 3;
   const leftIsField = isOrdinaryBlock && !leftIsValley && !leftIsPark && seededRandom(blockNumber * 5.71 + 1.3) < OPEN_FIELD_SIDE_CHANCE;
   const rightIsField = isOrdinaryBlock && !rightIsValley && !rightIsPark && seededRandom(blockNumber * 8.37 + 4.9) < OPEN_FIELD_SIDE_CHANCE;
   const fieldStyle = Math.floor(seededRandom(blockNumber * 2.93 + 0.7) * OPEN_FIELD_STYLE_COUNT) % OPEN_FIELD_STYLE_COUNT;
-  const isMidBlockCrossing = !isIntersection && indexInBlock === MID_BLOCK_CROSSING_SEGMENT_INDEX && blockNumber % MID_BLOCK_CROSSING_BLOCK_INTERVAL === 1;
+  const isMidBlockCrossing = !isIntersection && !isGardenDrive && !isSharpBend && indexInBlock === MID_BLOCK_CROSSING_SEGMENT_INDEX && blockNumber % MID_BLOCK_CROSSING_BLOCK_INTERVAL === 1;
 
   return {
     active: true,
@@ -71,9 +74,13 @@ function getManhattanBlockInfo(segmentIndex, edge = null) {
     isIntersection,
     isCrosswalk,
     isMidBlockCrossing,
+    isSharpBend,
+    sharpBendKind: isSharpBend ? edge.sharpBend.kind : null,
     district,
+    architecture,
     pavementStyle,
     isWideBoulevardBlock,
+    isGardenDrive,
     roadHalfWidth,
     overBridgeStyle,
     leftIsPark,
@@ -92,8 +99,16 @@ function getManhattanBlockInfo(segmentIndex, edge = null) {
 function classifyBlocksOnEdge(edge) {
   const isOutsideEdge = (blockNumber) => !!edge && (blockNumber < edge.firstBlock || blockNumber > edge.lastBlock);
   const isEndBlock = (blockNumber) => !!edge && (blockNumber === edge.firstBlock || blockNumber === edge.lastBlock);
-  const isWideBoulevardBlock = (blockNumber) => !isEndBlock(blockNumber) && !isOutsideEdge(blockNumber) && (blockNumber % 3 !== 2);
+  const isWideBoulevardBlock = (blockNumber) => !isEndBlock(blockNumber) && !isOutsideEdge(blockNumber) && !blockTouchesSharpBend(edge, blockNumber) && (blockNumber % 3 !== 2);
   return { isEndBlock, isWideBoulevardBlock };
+}
+
+function blockTouchesSharpBend(edge, blockNumber) {
+  const bend = edge && edge.sharpBend;
+  if (!bend) return false;
+  const firstIndexInBlock = blockNumber * MANHATTAN_BLOCK_PERIOD;
+  const lastIndexInBlock = firstIndexInBlock + MANHATTAN_BLOCK_PERIOD - 1;
+  return lastIndexInBlock >= bend.firstNodeIndex - BOULEVARD_TAPER_SEGMENTS && firstIndexInBlock <= bend.lastNodeIndex + BOULEVARD_TAPER_SEGMENTS;
 }
 
 function boulevardBlendAt(blockKinds, blockNumber, indexInBlock) {

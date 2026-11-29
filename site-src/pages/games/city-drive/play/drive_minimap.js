@@ -5,7 +5,7 @@ const MINIMAP_VIEW_RADIUS_METERS = 170;
 const MINIMAP_SQUIRCLE_EXPONENT = 4.5;
 const MINIMAP_SQUIRCLE_STEPS = 96;
 const MINIMAP_HEADING_FOLLOW_RATE = 6.0;
-const MINIMAP_ROAD_WIDTH_METERS = 11.2;
+const MINIMAP_ROAD_WIDTH_METERS = STREET_ROAD_HALF_WIDTH_METERS * 2;
 const MINIMAP_ROAD_CASING_PIXELS = 3;
 const MINIMAP_CAR_ARROW_PIXELS = 7;
 const MINIMAP_TRAFFIC_DOT_PIXELS = 1.6;
@@ -156,10 +156,14 @@ function fillJunctions(context, projection, car) {
   for (const junction of roadGraph.junctions.values()) {
     const distanceSquared = (junction.x - car.x) ** 2 + (junction.z - car.z) ** 2;
     if (distanceSquared > reachSquared) continue;
-    const point = projection.toScreen(junction.x, junction.z);
-    const radiusPixels = Math.max(2, junction.radius * 0.7 * projection.pixelsPerMeter);
+    const outline = junctionRoadOutline(junction);
+    if (outline.length < 3) continue;
     context.beginPath();
-    context.arc(point.x, point.y, radiusPixels, 0, Math.PI * 2);
+    for (const [x, z] of outline) {
+      const point = projection.toScreen(x, z);
+      context.lineTo(point.x, point.y);
+    }
+    context.closePath();
     context.fill();
   }
 }

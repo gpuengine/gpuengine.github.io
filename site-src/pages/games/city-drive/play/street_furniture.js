@@ -3,48 +3,109 @@
 
 const SIDEWALK_LAMP_SLOT_PERIOD = 3;
 const SIDEWALK_LAMP_SLOT_PHASE = 1;
-const SIDEWALK_LAMP_POLE_FROM_CURB_METERS = 1.42;
-const SIDEWALK_LAMP_HEAD_REACH_METERS = 1.05;
-const SIDEWALK_LAMP_HEAD_HEIGHT_METERS = 4.38;
+const STREET_LIGHT_POOL_HEIGHT_METERS = 4.6;
+const STREET_LAMP_WORKING_SHARE = 0.6;
+const STREET_LAMP_HASH_FRACTION_STEPS = 16777216;
+const STREET_LAMP_SALT_MULTIPLIER = 7919;
+const DARK_LAMP_GLASS_COLOR = Object.freeze([0.09, 0.10, 0.11]);
+
+const WALL_LANTERN = Object.freeze({
+  heightMeters: 4.6,
+  bracketReachMeters: 0.7,
+  bracketThicknessMeters: 0.08,
+  facadeEdgeInsetMeters: 0.9,
+  lampSize: [0.3, 0.44, 0.3],
+  capSize: [0.4, 0.07, 0.4],
+  ironColor: [0.14, 0.15, 0.16],
+  glowColor: [1.0, 0.94, 0.84]
+});
+
+const CURB_LIGHT = Object.freeze({
+  lengthMeters: 0.9,
+  heightMeters: 0.05,
+  depthMeters: 0.05,
+  centerHeightMeters: 0.1,
+  roadwardOfCurbMeters: 0.015,
+  glowColor: [0.96, 0.97, 1.0]
+});
 
 const MARBLE_BENCH = Object.freeze({ lengthMeters: 2.1, seatDepthMeters: 0.56, seatThicknessMeters: 0.12, seatHeightMeters: 0.46, legInsetMeters: 0.32, legThicknessMeters: 0.18 });
 const MARBLE_BENCH_TONES = Object.freeze({ seat: [0.91, 0.90, 0.87], leg: [0.60, 0.59, 0.56] });
 
 function pushSidewalkFurniture(offset, lot) {
-  const { inBlockIdx } = lot;
-  if (isSidewalkLampSlot(inBlockIdx)) {
-    return pushSidewalkStreetLamp(offset, lot);
+  if (!isSidewalkLampSlot(lot.inBlockIdx)) return offset;
+  return pushCurbLight(offset, lot);
+}
+
+function isStreetLampWorking(segmentIndex, side) {
+  return (streetLampHash(segmentIndex, side) >>> 8) < streetLampWorkingThreshold();
+}
+
+function streetLampWorkingThreshold() {
+  return Math.floor(STREET_LAMP_WORKING_SHARE * STREET_LAMP_HASH_FRACTION_STEPS);
+}
+
+function streetLampSalt() {
+  return Math.floor(WORLD_SEED * STREET_LAMP_SALT_MULTIPLIER) >>> 0;
+}
+
+function streetLampHash(segmentIndex, side) {
+  const sideCode = side < 0 ? 1 : 2;
+  let hash = (Math.imul(segmentIndex | 0, 0x9E3779B1) ^ Math.imul(sideCode, 0x85EBCA77) ^ streetLampSalt()) >>> 0;
+  hash = Math.imul(hash ^ (hash >>> 15), 0x2C1B3C6D) >>> 0;
+  return (hash ^ (hash >>> 12)) >>> 0;
+}
+
+function lampGlassFinish(isWorking, litColor) {
+  if (isWorking) return { color: litColor, material: MATERIAL.GLOW };
+  return { color: DARK_LAMP_GLASS_COLOR, material: MATERIAL.METAL };
+}
+
+function pushFacadeLanterns(vertices, offset, segment) {
+  const { startInfo } = segment;
+  if (startInfo.isIntersection || !isSidewalkLampSlot(startInfo.inBlockIdx)) return offset;
+  for (const side of [-1, 1]) {
+    const host = describeHostBuilding(segment, side, nearestLotCenter(startInfo.inBlockIdx));
+    if (!host) continue;
+    const reach = host.halfLength - WALL_LANTERN.facadeEdgeInsetMeters;
+    const along = clamp(0, host.centerAlong - reach, host.centerAlong + reach);
+    const isWorking = isStreetLampWorking(segment.startNode.index, side);
+    offset = pushWallLantern(vertices, offset, segment, { side, along, facadeLateral: host.front, isWorking });
   }
   return offset;
 }
 
-function pushManhattanTrafficSignal(vertices, offset, x, y, z, yaw, side, roadHalfWidth = 5.6) {
-  const rightX = Math.cos(yaw);
-  const rightZ = -Math.sin(yaw);
-  const poleLateral = (roadHalfWidth + 1.8) * side;
-  const poleX = x + rightX * poleLateral;
-  const poleZ = z + rightZ * poleLateral;
-  const nycYellow = [0.92, 0.70, 0.15];
+function pushWallLantern(vertices, offset, segment, { side, along, facadeLateral, isWorking }) {
+  const lantern = WALL_LANTERN;
+  const fraction = along / SEG_LENGTH;
+  const yaw = segment.startNode.heading;
+  const lampLateral = facadeLateral - lantern.bracketReachMeters;
+  const pointAt = (lateral, height) => segment.pointAlong(fraction, side * lateral, height);
+  offset = pushBox(vertices, offset, {
+    center: pointAt(facadeLateral - lantern.bracketReachMeters * 0.5, lantern.heightMeters + lantern.lampSize[1] * 0.5),
+    size: [lantern.bracketReachMeters, lantern.bracketThicknessMeters, lantern.bracketThicknessMeters],
+    yaw, color: lantern.ironColor, material: MATERIAL.METAL, occlusion: 0.95
+  });
+  offset = pushBox(vertices, offset, {
+    center: pointAt(lampLateral, lantern.heightMeters + lantern.lampSize[1] + lantern.capSize[1] * 0.5),
+    size: lantern.capSize,
+    yaw, color: lantern.ironColor, material: MATERIAL.METAL, occlusion: 0.95
+  });
+  return pushBox(vertices, offset, {
+    center: pointAt(lampLateral, lantern.heightMeters + lantern.lampSize[1] * 0.5),
+    size: lantern.lampSize,
+    yaw, ...lampGlassFinish(isWorking, lantern.glowColor), occlusion: 1.0
+  });
+}
 
-  offset = pushBox(vertices, offset, {
-    center: [poleX, y + 2.2, poleZ],
-    size: [0.30, 9.2, 0.30],
-    yaw,
-    color: nycYellow,
-    material: MATERIAL.METAL,
-    occlusion: 0.95
+function pushCurbLight(offset, lot) {
+  const { vertices, x, y, z, yaw, side, roadHalfWidth, rightX, rightZ, segIndex } = lot;
+  const lateral = side * (roadHalfWidth - CURB_LIGHT.roadwardOfCurbMeters);
+  return pushBox(vertices, offset, {
+    center: [x + rightX * lateral, y + CURB_LIGHT.centerHeightMeters, z + rightZ * lateral],
+    size: [CURB_LIGHT.depthMeters, CURB_LIGHT.heightMeters, CURB_LIGHT.lengthMeters],
+    yaw, ...lampGlassFinish(isStreetLampWorking(segIndex, side), CURB_LIGHT.glowColor), occlusion: 1.0
   });
-  const armCenterX = x + rightX * (side * (roadHalfWidth - 1.2));
-  const armCenterZ = z + rightZ * (side * (roadHalfWidth - 1.2));
-  offset = pushBox(vertices, offset, {
-    center: [armCenterX, y + 6.4, armCenterZ],
-    size: [6.6, 0.22, 0.22],
-    yaw,
-    color: nycYellow,
-    material: MATERIAL.METAL,
-    occlusion: 0.95
-  });
-  return pushTrafficSignalHead(vertices, offset, armCenterX, y, armCenterZ, yaw);
 }
 
 function pushMarbleBench(vertices, offset, { base, yaw }) {
@@ -63,73 +124,4 @@ function pushMarbleBench(vertices, offset, { base, yaw }) {
 
 function isSidewalkLampSlot(inBlockIdx) {
   return inBlockIdx % SIDEWALK_LAMP_SLOT_PERIOD === SIDEWALK_LAMP_SLOT_PHASE;
-}
-
-function pushSidewalkStreetLamp(offset, lot) {
-  const { vertices, x, y, z, yaw, side, roadHalfWidth, rightX, rightZ, shiftLateral } = lot;
-  const lampLateral = (roadHalfWidth + SIDEWALK_LAMP_POLE_FROM_CURB_METERS) * side;
-  const lampX = x + rightX * lampLateral;
-  const lampZ = z + rightZ * lampLateral;
-  const lampArmDirection = -side;
-  offset = pushBox(vertices, offset, {
-    center: [lampX, y + 2.1, lampZ],
-    size: [0.20, 5.2, 0.20],
-    yaw,
-    color: [0.18, 0.20, 0.22],
-    material: MATERIAL.METAL,
-    occlusion: 0.92
-  });
-  offset = pushBox(vertices, offset, {
-    center: [lampX + rightX * (lampArmDirection * 0.55), y + 4.55, lampZ + rightZ * (lampArmDirection * 0.55)],
-    size: [1.25, 0.14, 0.16],
-    yaw,
-    color: [0.18, 0.20, 0.22],
-    material: MATERIAL.METAL,
-    occlusion: 0.95
-  });
-  offset = pushBox(vertices, offset, {
-    center: [lampX + rightX * (lampArmDirection * SIDEWALK_LAMP_HEAD_REACH_METERS), y + SIDEWALK_LAMP_HEAD_HEIGHT_METERS, lampZ + rightZ * (lampArmDirection * SIDEWALK_LAMP_HEAD_REACH_METERS)],
-    size: [0.52, 0.28, 0.42],
-    yaw,
-    color: [1.0, 0.88, 0.58],
-    material: MATERIAL.GLOW,
-    occlusion: 1.0
-  });
-  if (lot.district.groundCover === GROUND_COVER.lawn) return offset;
-  const sconceLateral = (10.8 + shiftLateral) * side;
-  return pushBox(vertices, offset, {
-    center: [x + rightX * sconceLateral, y + 3.2, z + rightZ * sconceLateral],
-    size: [0.26, 0.42, 0.85],
-    yaw,
-    color: [1.0, 0.84, 0.52],
-    material: MATERIAL.GLOW,
-    occlusion: 1.0
-  });
-}
-
-function pushTrafficSignalHead(vertices, offset, armCenterX, y, armCenterZ, yaw) {
-  offset = pushBox(vertices, offset, {
-    center: [armCenterX, y + 5.85, armCenterZ],
-    size: [0.42, 0.95, 0.42],
-    yaw,
-    color: [0.18, 0.20, 0.22],
-    material: MATERIAL.METAL,
-    occlusion: 0.9
-  });
-  offset = pushBox(vertices, offset, {
-    center: [armCenterX, y + 5.62, armCenterZ],
-    size: [0.28, 0.28, 0.48],
-    yaw,
-    color: [0.22, 0.98, 0.48],
-    material: MATERIAL.GLOW,
-    occlusion: 1.0
-  });
-  return pushBox(vertices, offset, {
-    center: [armCenterX, y + 6.08, armCenterZ],
-    size: [0.28, 0.28, 0.48],
-    yaw,
-    color: [1.0, 0.24, 0.20],
-    material: MATERIAL.GLOW,
-    occlusion: 1.0
-  });
 }

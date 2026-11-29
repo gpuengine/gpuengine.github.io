@@ -4,6 +4,7 @@
 const CROSS_ROAD_CLEARANCE_METERS = 4.0;
 const SIDE_BAND_PROBE_OFFSETS_METERS = Object.freeze([4, 12, 20, 28, 36, 44, 52]);
 const SIDE_BAND_PROBE_FRACTIONS = Object.freeze([0, 0.5, 1]);
+const OWN_EDGE_NEIGHBOUR_SEGMENTS = 12;
 
 function refreshCrossRoadClearance(startNode, endNode) {
   const edge = startNode.edge;
@@ -12,6 +13,7 @@ function refreshCrossRoadClearance(startNode, endNode) {
   const midZ = (startNode.z + endNode.z) * 0.5;
   const searchRadius = bandReach + SEG_LENGTH + CROSS_ROAD_CLEARANCE_METERS;
   const nearbyRoads = collectNearbyRoads(midX, midZ, searchRadius, { edges: [edge], junctions: [edge.ja, edge.jb] });
+  if (edge.sharpBend) nearbyRoads.segments.push(...collectFoldedBackSegments(edge, startNode.segmentIndex, midX, midZ, searchRadius));
   startNode.hidesLeftSide = startNode.cornerClearsLeftSide || sideBandCrossesRoads(startNode, endNode, -1, nearbyRoads);
   startNode.hidesRightSide = startNode.cornerClearsRightSide || sideBandCrossesRoads(startNode, endNode, 1, nearbyRoads);
 }
@@ -56,6 +58,16 @@ function collectNearbyRoads(x, z, radius, excluded) {
     }
   }
   return { junctions, segments };
+}
+
+function collectFoldedBackSegments(edge, ownSegmentIndex, x, z, radius) {
+  const segments = [];
+  for (let segmentIndex = 0; segmentIndex < edge.segmentCount; segmentIndex++) {
+    if (Math.abs(segmentIndex - ownSegmentIndex) <= OWN_EDGE_NEIGHBOUR_SEGMENTS) continue;
+    const segment = describeRoadwaySegment(edge.nodes[segmentIndex], edge.nodes[segmentIndex + 1]);
+    if (distanceBeyondRoadway(segment, x, z) < radius) segments.push(segment);
+  }
+  return segments;
 }
 
 function describeRoadwaySegment(fromNode, toNode) {

@@ -6,11 +6,22 @@ const STREET_FRAME_FLOAT_OFFSET = 12;
 const BYTES_PER_VERT = FLOATS_PER_VERT * 4;
 const MAX_SEGMENTS = 180;
 const VERTS_PER_SEGMENT = 7200;
-const DYNAMIC_MESH_MAX_VERTS = 16200;
+const INDICES_PER_SEGMENT = 9600;
+const DYNAMIC_MESH_MAX_VERTS = 1024;
 const STREAMED_SLOT_VERTS = MAX_SEGMENTS * VERTS_PER_SEGMENT;
 const DYNAMIC_VERT_OFFSET = STREAMED_SLOT_VERTS;
 const TOTAL_BUFFER_VERTS = DYNAMIC_VERT_OFFSET + DYNAMIC_MESH_MAX_VERTS;
+const DYNAMIC_INDEX_OFFSET = MAX_SEGMENTS * INDICES_PER_SEGMENT;
+const TOTAL_BUFFER_INDICES = DYNAMIC_INDEX_OFFSET + DYNAMIC_MESH_MAX_VERTS;
 const FLOATS_PER_TRIANGLE = 3 * FLOATS_PER_VERT;
+const BYTES_PER_INDEX = 2;
+const MOVING_INSTANCE_FLOATS = 20;
+const SOLID_SURFACE_PRIMITIVE = Object.freeze({ topology: "triangle-list", cullMode: "back", frontFace: "cw" });
+const DOUBLE_SIDED_PRIMITIVE = Object.freeze({ topology: "triangle-list", cullMode: "none" });
+const MOVING_INSTANCE_BYTES = MOVING_INSTANCE_FLOATS * 4;
+const INDEX_FORMAT = "uint16";
+const VERTEX_HASH_SEED = 2166136261;
+const VERTEX_HASH_PRIME = 16777619;
 
 const NO_STREET_FRAME_MARKER = -1;
 const DETAIL_MATERIAL_OFFSET = 64;
@@ -18,6 +29,10 @@ const ROAD_MARKING_MATERIAL_OFFSET = 32;
 const ROAD_MARKING_FADE_START_METERS = 55;
 const ROAD_MARKING_FADE_END_METERS = 90;
 const LIVE_WEATHER_COLOR = Object.freeze({ road: 1, shoulder: 2, stripe: 3, water: 4 });
+const COPLANAR_SEPARATION_PER_VOLUME_HALVING_METERS = 0.0006;
+const COPLANAR_SEPARATION_REFERENCE_VOLUME_CUBIC_METERS = 2 ** 17;
+const MAX_COPLANAR_SEPARATION_METERS = 0.012;
+const MAX_COPLANAR_TIE_BREAK_METERS = 0.0015;
 
 function liveWeatherColor(slot, shade = 1) {
   return [-slot, shade, 0];
@@ -36,6 +51,7 @@ const WORLD_AXIS_STREET_FRAME = Object.freeze({
 let activeStreetFrame = WORLD_AXIS_STREET_FRAME;
 let isBuildingDetailGeometry = false;
 let isBuildingRoadMarkingGeometry = false;
+let isSeparatingCoplanarBoxes = false;
 
 function withDetailGeometry(buildGeometry) {
   const wasBuildingDetail = isBuildingDetailGeometry;
@@ -44,6 +60,16 @@ function withDetailGeometry(buildGeometry) {
     return buildGeometry();
   } finally {
     isBuildingDetailGeometry = wasBuildingDetail;
+  }
+}
+
+function withCoplanarBoxSeparation(buildGeometry) {
+  const wasSeparating = isSeparatingCoplanarBoxes;
+  isSeparatingCoplanarBoxes = true;
+  try {
+    return buildGeometry();
+  } finally {
+    isSeparatingCoplanarBoxes = wasSeparating;
   }
 }
 
@@ -111,6 +137,53 @@ function pushQuad(vertices, offset, pointA, pointB, pointC, pointD, color, mater
   return offset;
 }
 
+function weldTriangleSoup(vertices, soupVertexCount, indices, maxUniqueVertices = Infinity) {
+  const words = new Uint32Array(vertices.buffer, vertices.byteOffset, soupVertexCount * FLOATS_PER_VERT);
+  const uniqueVerticesByHash = new Map();
+  let uniqueCount = 0;
+  for (let vertex = 0; vertex < soupVertexCount; vertex++) {
+    const firstWord = vertex * FLOATS_PER_VERT;
+    const hash = hashVertexWords(words, firstWord);
+    const candidates = uniqueVerticesByHash.get(hash);
+    const match = candidates ? candidates.find(unique => areVertexWordsEqual(words, unique * FLOATS_PER_VERT, firstWord)) : undefined;
+    if (match !== undefined) {
+      indices[vertex] = match;
+      continue;
+    }
+    if (uniqueCount >= maxUniqueVertices) return { vertexCount: uniqueCount, indexCount: vertex - (vertex % 3) };
+    if (uniqueCount !== vertex) words.copyWithin(uniqueCount * FLOATS_PER_VERT, firstWord, firstWord + FLOATS_PER_VERT);
+    if (candidates) candidates.push(uniqueCount);
+    else uniqueVerticesByHash.set(hash, [uniqueCount]);
+    indices[vertex] = uniqueCount++;
+  }
+  return { vertexCount: uniqueCount, indexCount: soupVertexCount };
+}
+
+function hashVertexWords(words, firstWord) {
+  let hash = VERTEX_HASH_SEED;
+  for (let word = firstWord; word < firstWord + FLOATS_PER_VERT; word++) hash = Math.imul(hash ^ words[word], VERTEX_HASH_PRIME);
+  return hash;
+}
+
+function areVertexWordsEqual(words, firstWordA, firstWordB) {
+  for (let word = 0; word < FLOATS_PER_VERT; word++) {
+    if (words[firstWordA + word] !== words[firstWordB + word]) return false;
+  }
+  return true;
+}
+
+function evenIndexCount(indexCount) {
+  return indexCount + (indexCount % 2);
+}
+
+function rotationBasis(yaw, pitch, roll) {
+  return [
+    transformPoint(1, 0, 0, 0, 0, 0, yaw, pitch, roll),
+    transformPoint(0, 1, 0, 0, 0, 0, yaw, pitch, roll),
+    transformPoint(0, 0, 1, 0, 0, 0, yaw, pitch, roll)
+  ];
+}
+
 function transformPoint(localX, localY, localZ, originX, originY, originZ, yaw, pitch, roll) {
   const cosRoll = Math.cos(roll), sinRoll = Math.sin(roll);
   const rolledX = localX * cosRoll - localY * sinRoll;
@@ -151,7 +224,6 @@ const LAWN_TERRAIN_VARIANT = 0.25;
 const DRY_GRASS_TERRAIN_VARIANT = 0.55;
 const HUSK_GRASS_COLOR = Object.freeze([0.62, 0.50, 0.32]);
 const PLASTER_PANEL_VARIANT = 0.7;
-const PLASTER_PANEL_VARIANT_FLOOR = 0.55;
 const DRY_GRASS_VARIANT_FLOOR = 0.45;
 const ROCK_TERRAIN_VARIANT_FLOOR = 0.75;
 
@@ -162,7 +234,8 @@ function pushBox(vertices, offset, { center, size, yaw = 0, pitch = 0, roll = 0,
   registerSolidBox({ center, size, yaw, pitch, roll });
   const [centerX, centerY, centerZ] = center;
   const [sizeX, sizeY, sizeZ] = size;
-  const halfX = sizeX * 0.5, halfY = sizeY * 0.5, halfZ = sizeZ * 0.5;
+  const separation = isSeparatingCoplanarBoxes ? coplanarSeparationForBox(size) + coplanarTieBreakForBox(center) : 0;
+  const halfX = sizeX * 0.5 + separation, halfY = sizeY * 0.5 + separation, halfZ = sizeZ * 0.5 + separation;
   const corners = [
     transformPoint(-halfX, -halfY, -halfZ, centerX, centerY, centerZ, yaw, pitch, roll),
     transformPoint( halfX, -halfY, -halfZ, centerX, centerY, centerZ, yaw, pitch, roll),
@@ -180,6 +253,18 @@ function pushBox(vertices, offset, { center, size, yaw = 0, pitch = 0, roll = 0,
   offset = pushQuad(vertices, offset, corners[4], corners[0], corners[3], corners[7], color, material, variant, occlusion * 0.92);
   offset = pushQuad(vertices, offset, corners[1], corners[5], corners[6], corners[2], color, material, variant, occlusion * 0.92);
   return offset;
+}
+
+function coplanarSeparationForBox([sizeX, sizeY, sizeZ]) {
+  const volume = Math.abs(sizeX * sizeY * sizeZ);
+  if (volume === 0) return MAX_COPLANAR_SEPARATION_METERS;
+  const volumeHalvingsBelowReference = Math.log2(COPLANAR_SEPARATION_REFERENCE_VOLUME_CUBIC_METERS / volume);
+  return clamp(volumeHalvingsBelowReference * COPLANAR_SEPARATION_PER_VOLUME_HALVING_METERS, 0, MAX_COPLANAR_SEPARATION_METERS);
+}
+
+function coplanarTieBreakForBox([centerX, centerY, centerZ]) {
+  const scrambled = Math.sin(centerX * 12.9898 + centerY * 78.233 + centerZ * 37.719) * 43758.5453;
+  return (scrambled - Math.floor(scrambled)) * MAX_COPLANAR_TIE_BREAK_METERS;
 }
 
 function pushRoundedDome(vertices, offset, centerX, centerY, centerZ, radiusX, radiusY, radiusZ, slices, stacks, color, material = 0.0, variant = 0.5, buryDepth = 0.0) {
@@ -206,8 +291,8 @@ function pushRoundedDome(vertices, offset, centerX, centerY, centerZ, radiusX, r
       const upperEndPoint = [centerX + Math.cos(angleEnd) * upperRingScale * radiusX, centerY + upperRingY, centerZ + Math.sin(angleEnd) * upperRingScale * radiusZ];
       const upperStartPoint = [centerX + Math.cos(angleStart) * upperRingScale * radiusX, centerY + upperRingY, centerZ + Math.sin(angleStart) * upperRingScale * radiusZ];
 
-      offset = pushTriangle(vertices, offset, lowerStartPoint, upperEndPoint, lowerEndPoint, color, material, variant, lowerOcclusion, upperOcclusion, lowerOcclusion);
-      offset = pushTriangle(vertices, offset, lowerStartPoint, upperStartPoint, upperEndPoint, color, material, variant, lowerOcclusion, upperOcclusion, upperOcclusion);
+      offset = pushTriangle(vertices, offset, lowerStartPoint, lowerEndPoint, upperEndPoint, color, material, variant, lowerOcclusion, lowerOcclusion, upperOcclusion);
+      offset = pushTriangle(vertices, offset, lowerStartPoint, upperEndPoint, upperStartPoint, color, material, variant, lowerOcclusion, upperOcclusion, upperOcclusion);
     }
   }
   return offset;

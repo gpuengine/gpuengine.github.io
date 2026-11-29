@@ -4,26 +4,20 @@
 const FIELD_STYLE = Object.freeze({ wildflowerMeadow: 0, wheat: 1, pasture: 2, huskGrass: 3 });
 const FIELD_STYLE_COUNT = 4;
 const FIELD_GROUND_HEIGHT_METERS = 0.18;
+const WHEAT_FIELD_COLOR = Object.freeze([0.74, 0.62, 0.32]);
 const FIELD_GROUND_SURFACES = Object.freeze([
   { color: [0.30, 0.52, 0.24], variant: LAWN_TERRAIN_VARIANT },
-  { color: [0.44, 0.40, 0.24], variant: LAWN_TERRAIN_VARIANT },
+  { color: WHEAT_FIELD_COLOR, variant: DRY_GRASS_TERRAIN_VARIANT },
   { color: [0.27, 0.50, 0.22], variant: LAWN_TERRAIN_VARIANT },
   { color: HUSK_GRASS_COLOR, variant: DRY_GRASS_TERRAIN_VARIANT }
 ]);
 const FIELD_FAR_SURFACES = Object.freeze([
   { color: [0.34, 0.54, 0.25], variant: LAWN_TERRAIN_VARIANT },
-  { color: [0.70, 0.60, 0.30], variant: LAWN_TERRAIN_VARIANT },
+  { color: WHEAT_FIELD_COLOR, variant: DRY_GRASS_TERRAIN_VARIANT },
   { color: [0.30, 0.50, 0.23], variant: LAWN_TERRAIN_VARIANT },
   { color: HUSK_GRASS_COLOR, variant: DRY_GRASS_TERRAIN_VARIANT }
 ]);
 
-
-const WHEAT_FIRST_ROW_SETBACK_METERS = 6.0;
-const WHEAT_LAST_ROW_SETBACK_METERS = 40.0;
-const WHEAT_ROW_SPACING_METERS = 2.3;
-const WHEAT_ROW_WIDTH_METERS = 1.2;
-const WHEAT_ROW_HEIGHT_METERS = 0.9;
-const WHEAT_TONES = Object.freeze([[0.86, 0.72, 0.36], [0.80, 0.64, 0.30], [0.90, 0.78, 0.44]]);
 
 const HAY_BALE_COLOR = [0.82, 0.70, 0.40];
 const HAY_BALE_SIZE_METERS = Object.freeze([1.5, 1.1, 1.5]);
@@ -49,7 +43,6 @@ function pushOpenFieldSide(vertices, offset, { pointAlong, info, side, heading, 
     primarySeed: seededRandom(segmentIndex * 37.0 + side * 5.0),
     secondarySeed: seededRandom(segmentIndex * 71.0 + side * 13.0)
   };
-  if (info.fieldStyle === FIELD_STYLE.wheat) return pushWheatRows(offset, field);
   if (info.fieldStyle === FIELD_STYLE.pasture) return pushPastureContent(offset, field);
   if (info.fieldStyle === FIELD_STYLE.huskGrass) return pushHuskFieldContent(offset, field);
   return pushMeadowContent(offset, field);
@@ -80,17 +73,6 @@ function pushFieldBox(offset, field, { alongFraction = 0.5, setbackMeters, size,
     center: fieldPoint(field, alongFraction, setbackMeters, size[1] * 0.5),
     size, yaw: field.heading, roll, color, material, variant, occlusion: 0.95
   });
-}
-
-function pushWheatRows(offset, field) {
-  for (let setback = WHEAT_FIRST_ROW_SETBACK_METERS, row = 0; setback <= WHEAT_LAST_ROW_SETBACK_METERS; setback += WHEAT_ROW_SPACING_METERS, row++) {
-    offset = pushFieldBox(offset, field, {
-      setbackMeters: setback,
-      size: [WHEAT_ROW_WIDTH_METERS, WHEAT_ROW_HEIGHT_METERS, SEG_LENGTH + 0.05],
-      color: WHEAT_TONES[row % WHEAT_TONES.length], material: MATERIAL.FOLIAGE, variant: 0.6
-    });
-  }
-  return offset;
 }
 
 function pushMeadowContent(offset, field) {

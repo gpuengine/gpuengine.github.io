@@ -8,6 +8,9 @@ const AWNING_STRIPE_TONES = Object.freeze([
   [[0.18, 0.24, 0.36], [0.82, 0.76, 0.56]]
 ]);
 const CAFE_UMBRELLA_TONES = Object.freeze([[0.62, 0.30, 0.24], [0.86, 0.84, 0.76], [0.26, 0.38, 0.34]]);
+const CHURCH_WINDOW_GLASS_COLOR = Object.freeze([0.18, 0.22, 0.34]);
+const CHURCH_WINDOW_SIZE_METERS = Object.freeze({ width: 2.0, height: 3.4 });
+const CHURCH_WINDOW_SURROUND_METERS = 0.3;
 
 function cornerPoint(corner, { toward = 0, sideways = 0, height = 0 }) {
   const { x, y, z, yaw } = corner;
@@ -169,16 +172,30 @@ function pushCornerChurch(offset, corner, rng) {
   const towerTop = naveHeight + 12 + rng() * 6;
   offset = pushCornerBox(offset, corner, { toward: halfSize - towerSize * 0.5, bottom: -3, height: towerTop + 3, depth: towerSize, width: towerSize, color: stone, variant: 0.55 });
   offset = pushCornerBox(offset, corner, { toward: halfSize + 0.06, bottom: 0.2, height: 4.4, depth: 0.2, width: 2.2, color: [0.26, 0.12, 0.08], material: MATERIAL.WOOD, occlusion: 0.9 });
-  offset = pushCornerBox(offset, corner, { toward: halfSize + 0.06, bottom: naveHeight - 1.5, height: 3.6, depth: 0.16, width: 2.4, color: [0.70, 0.36, 0.62], material: MATERIAL.GLOW, occlusion: 1.0 });
+  offset = pushChurchWindow(offset, corner, { faceToward: halfSize, sillHeight: naveHeight - 1.4, surroundColor: trim });
   offset = pushCornerBox(offset, corner, { toward: halfSize - towerSize * 0.5, bottom: towerTop - 3.6, height: 2.4, depth: towerSize + 0.12, width: 1.2, color: STONE_TONES.ironBlack, material: MATERIAL.METAL });
   offset = pushCornerBox(offset, corner, { toward: halfSize - towerSize * 0.5, bottom: towerTop, height: 0.6, depth: towerSize + 0.6, width: towerSize + 0.6, color: trim, variant: 0.1 });
   const spire = cornerPoint(corner, { toward: halfSize - towerSize * 0.5, height: towerTop + 0.6 });
   return pushFlatConcreteRoof(corner.vertices, offset, { x: spire[0], y: spire[1], z: spire[2], halfAcross: towerSize * 0.5, halfAlong: towerSize * 0.5, yaw: corner.yaw });
 }
 
+function pushChurchWindow(offset, corner, { faceToward, sillHeight, surroundColor }) {
+  const { width, height } = CHURCH_WINDOW_SIZE_METERS;
+  offset = pushCornerBox(offset, corner, {
+    toward: faceToward + 0.05,
+    bottom: sillHeight - CHURCH_WINDOW_SURROUND_METERS,
+    height: height + CHURCH_WINDOW_SURROUND_METERS * 2,
+    depth: 0.1,
+    width: width + CHURCH_WINDOW_SURROUND_METERS * 2,
+    color: surroundColor,
+    variant: 0.1
+  });
+  return pushCornerBox(offset, corner, { toward: faceToward + 0.11, bottom: sillHeight, height, depth: 0.04, width, color: CHURCH_WINDOW_GLASS_COLOR, material: MATERIAL.METAL, occlusion: 0.9 });
+}
+
 const CORNER_LANDMARK_STYLES = Object.freeze([
   { build: pushCornerBank, vertexReserve: 1000 },
   { build: pushCornerBodega, vertexReserve: 3300 },
   { build: pushCornerCafePavilion, vertexReserve: 820 },
-  { build: pushCornerChurch, vertexReserve: 360 }
+  { build: pushCornerChurch, vertexReserve: 400 }
 ]);

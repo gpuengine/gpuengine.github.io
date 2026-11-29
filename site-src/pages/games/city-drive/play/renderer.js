@@ -1,18 +1,18 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Abhishek Sengar
 
-const UNIFORM_BUFFER_BYTES = 400;
+const UNIFORM_BUFFER_BYTES = 416;
 const DEPTH_FORMAT = "depth24plus";
 const SCENE_CLEAR_COLOR = { r: 0.05, g: 0.08, b: 0.15, a: 1.0 };
 const SKY_TRIANGLE_VERTEX_COUNT = 3;
 const MIN_GPU_BUFFER_BYTES = 4;
 const LEAF_ATLAS_BYTES_PER_PIXEL = 4;
-const SURFACE_SAMPLER_MAX_ANISOTROPY = 16;
-const EMPTY_DYNAMIC_MESH = Object.freeze({ groundVertexCount: 0, vertexCount: 0 });
+const EMPTY_DYNAMIC_MESH = Object.freeze({ indexCount: 0 });
 const TREE_BATCH_REFRESH_FRAMES = 5;
 const TREE_BATCH_REFRESH_MOVEMENT_METERS = 3;
 const TREE_BATCH_REFRESH_TURN_COSINE = 0.996;
 const SLOT_ORDER_REFRESH_MOVEMENT_METERS = 4;
+const SLOT_CULL_MARGIN_METERS = 4;
 const MESH_VERTEX_ATTRIBUTES = [
   { shaderLocation: 0, offset: 0,  format: "float32x3" },
   { shaderLocation: 1, offset: 12, format: "float32x3" },
@@ -20,6 +20,18 @@ const MESH_VERTEX_ATTRIBUTES = [
   { shaderLocation: 3, offset: 36, format: "float32x3" },
   { shaderLocation: 4, offset: STREET_FRAME_FLOAT_OFFSET * 4, format: "float32x3" }
 ];
+
+const MOVING_INSTANCE_FIRST_LOCATION = 5;
+const MOVING_INSTANCE_VEC4_COUNT = MOVING_INSTANCE_FLOATS / 4;
+const MOVING_INSTANCE_BUFFER_LAYOUT = Object.freeze({
+  arrayStride: MOVING_INSTANCE_BYTES,
+  stepMode: "instance",
+  attributes: Array.from({ length: MOVING_INSTANCE_VEC4_COUNT }, (_, vec4Index) => ({
+    shaderLocation: MOVING_INSTANCE_FIRST_LOCATION + vec4Index,
+    offset: vec4Index * 16,
+    format: "float32x4"
+  }))
+});
 
 const UNIFORM_VEC4_SLOT = {
   camPosAndTime: 4,
@@ -33,17 +45,23 @@ const UNIFORM_VEC4_SLOT = {
   carPosAndHeading: 12,
   carFwdAndSpeed: 13,
   skyMidColor: 14,
-  lightViewProj: 15,
+  shadowRelativeLightViewProj: 15,
   shadowParams: 19,
   weatherRoadColor: 20,
   weatherShoulderColor: 21,
   weatherStripeColor: 22,
   weatherWaterColor: 23,
-  qualityParams: 24
+  qualityParams: 24,
+  shadowOrigin: 25
 };
 
 const RENDER_QUALITY = Object.freeze({
   full: {
+    msaaSampleCount: 4,
+    usesDepthPrepass: true,
+    usesContactShading: true,
+    surfaceAnisotropy: 16,
+    treeLodDistanceScale: 1,
     shadowMapSize: 2048,
     shadowMaxFramesBetweenRenders: 6,
     shadowRefreshMovementMeters: 1.5,
@@ -55,21 +73,26 @@ const RENDER_QUALITY = Object.freeze({
     detailFadeEndMeters: 62
   },
   cool: {
-    shadowMapSize: 1024,
-    shadowMaxFramesBetweenRenders: 10,
-    shadowRefreshMovementMeters: 2.5,
+    msaaSampleCount: 1,
+    usesDepthPrepass: false,
+    usesContactShading: false,
+    surfaceAnisotropy: 4,
+    treeLodDistanceScale: 0.65,
+    shadowMapSize: 512,
+    shadowMaxFramesBetweenRenders: 12,
+    shadowRefreshMovementMeters: 3,
     treeShadowMaxLod: 0,
     contactShadingDivisor: 4,
     contactShadingSamples: 6,
-    bloomMipCount: 4,
+    bloomMipCount: 3,
     detailFadeStartMeters: 28,
     detailFadeEndMeters: 46
   }
 });
 
 const frameProjectionMatrix = new Float32Array(16);
-const frameViewMatrix = new Float32Array(16);
-const frameViewProjectionMatrix = new Float32Array(16);
+const frameCameraRelativeViewMatrix = new Float32Array(16);
+const frameCameraRelativeViewProjectionMatrix = new Float32Array(16);
 
 class HorizonRenderer {
   constructor(canvas) {
@@ -77,8 +100,10 @@ class HorizonRenderer {
     this.device = null;
     this.context = null;
     this.uniformData = new Float32Array(UNIFORM_BUFFER_BYTES / 4);
-    this.slotCounts = new Uint32Array(MAX_SEGMENTS);
+    this.slotIndexCounts = new Uint32Array(MAX_SEGMENTS);
     this.slotCenters = new Float32Array(MAX_SEGMENTS * 3);
+    this.slotRadii = new Float32Array(MAX_SEGMENTS);
+    this.visibleSlotOrder = new Uint16Array(MAX_SEGMENTS);
     this.slotViewDistances = new Float32Array(MAX_SEGMENTS);
     this.slotDrawOrder = new Uint16Array(MAX_SEGMENTS);
     this.compareSlotViewDistance = (slotA, slotB) => this.slotViewDistances[slotA] - this.slotViewDistances[slotB];
@@ -90,6 +115,8 @@ class HorizonRenderer {
     this.slotsVersion = 0;
     this.treeBatchCache = { fieldVersion: -1, framesSinceBuild: Infinity, view: null, batches: [] };
     this.treeFieldVersion = 0;
+    this.movingParts = null;
+    this.movingDraws = [];
   }
 
   async init({ powerPreference = "high-performance", qualityName = "full", leafAtlasMipChainReady }) {
@@ -102,11 +129,14 @@ class HorizonRenderer {
   setRenderQuality(qualityName) {
     const quality = RENDER_QUALITY[qualityName] || RENDER_QUALITY.full;
     if (quality === this.quality) return;
-    const previousShadowMapSize = this.quality.shadowMapSize;
+    const previousQuality = this.quality;
     this.quality = quality;
     if (!this.device) return;
-    if (quality.shadowMapSize !== previousShadowMapSize) this.replaceSunShadowMap();
+    if (quality.shadowMapSize !== previousQuality.shadowMapSize) this.replaceSunShadowMap();
+    if (quality.surfaceAnisotropy !== previousQuality.surfaceAnisotropy) this.replaceSurfaceSampler();
+    if (quality.msaaSampleCount !== previousQuality.msaaSampleCount) this.createPipelines();
     this.postChain.setQuality(quality);
+    this.treeBatchCache.view = null;
     forceSunShadowRefresh();
   }
 
@@ -144,8 +174,9 @@ class HorizonRenderer {
     const shaderModule = this.device.createShaderModule({ code: buildWorldShaderCode() + FOLIAGE_WGSL_CODE });
     this.sunShadowMap = createSunShadowMap(this.device, this.quality.shadowMapSize);
     const bindGroupLayout = this.createUniformBindings(leafAtlasMipChain);
-    const pipelineLayout = this.device.createPipelineLayout({ bindGroupLayouts: [bindGroupLayout] });
-    this.createPipelines(shaderModule, pipelineLayout);
+    this.shaderModule = shaderModule;
+    this.pipelineLayout = this.device.createPipelineLayout({ bindGroupLayouts: [bindGroupLayout] });
+    this.createPipelines();
     this.shadowPipelines = createSunShadowPipelines({ device: this.device, shaderModule, bindGroupLayout: this.shadowBindGroupLayout });
     this.postChain = new PostProcessChain(this.device, { outputFormat: this.format, hdrFormat: this.hdrFormat, quality: this.quality });
     this.createGeometryBuffers();
@@ -177,14 +208,7 @@ class HorizonRenderer {
       leafSampler: device.createSampler({ magFilter: "linear", minFilter: "linear", mipmapFilter: "linear", maxAnisotropy: 4 }),
       surfaceAlbedoView: surfaceTextures.albedoView,
       surfaceReliefView: surfaceTextures.reliefView,
-      surfaceSampler: device.createSampler({
-        addressModeU: "repeat",
-        addressModeV: "repeat",
-        magFilter: "linear",
-        minFilter: "linear",
-        mipmapFilter: "linear",
-        maxAnisotropy: SURFACE_SAMPLER_MAX_ANISOTROPY
-      })
+      surfaceSampler: this.createSurfaceSampler()
     };
     this.bindGroup = this.createSceneBindGroup();
     this.createShadowBindings(this.sceneTextures);
@@ -206,6 +230,22 @@ class HorizonRenderer {
         { binding: 7, resource: this.sunShadowMap.sampler }
       ]
     });
+  }
+
+  createSurfaceSampler() {
+    return this.device.createSampler({
+      addressModeU: "repeat",
+      addressModeV: "repeat",
+      magFilter: "linear",
+      minFilter: "linear",
+      mipmapFilter: "linear",
+      maxAnisotropy: this.quality.surfaceAnisotropy
+    });
+  }
+
+  replaceSurfaceSampler() {
+    this.sceneTextures.surfaceSampler = this.createSurfaceSampler();
+    this.bindGroup = this.createSceneBindGroup();
   }
 
   replaceSunShadowMap() {
@@ -234,11 +274,13 @@ class HorizonRenderer {
     });
   }
 
-  createPipelines(shaderModule, pipelineLayout) {
-    const pipelineBase = { device: this.device, layout: pipelineLayout, shaderModule, colorFormat: this.hdrFormat };
+  createPipelines() {
+    const { shaderModule, pipelineLayout } = this;
+    const sampleCount = this.quality.msaaSampleCount;
+    const pipelineBase = { device: this.device, layout: pipelineLayout, shaderModule, colorFormat: this.hdrFormat, sampleCount };
     const meshVertexBuffers = [{ arrayStride: BYTES_PER_VERT, attributes: MESH_VERTEX_ATTRIBUTES }];
     const treeVertexBuffers = [TREE_VERTEX_BUFFER_LAYOUT, TREE_INSTANCE_BUFFER_LAYOUT];
-    const openPrimitive = { topology: "triangle-list", cullMode: "none" };
+    const movingVertexBuffers = [meshVertexBuffers[0], MOVING_INSTANCE_BUFFER_LAYOUT];
 
     this.skyPipeline = createSceneRenderPipeline({
       ...pipelineBase,
@@ -254,7 +296,17 @@ class HorizonRenderer {
       vertexEntryPoint: "vs_mesh",
       vertexBuffers: meshVertexBuffers,
       fragmentEntryPoint: "fs_mesh",
-      primitive: openPrimitive,
+      primitive: SOLID_SURFACE_PRIMITIVE,
+      depthWriteEnabled: true,
+      depthCompare: "less-equal"
+    });
+
+    this.movingMeshPipeline = createSceneRenderPipeline({
+      ...pipelineBase,
+      vertexEntryPoint: "vs_moving_mesh",
+      vertexBuffers: movingVertexBuffers,
+      fragmentEntryPoint: "fs_mesh",
+      primitive: SOLID_SURFACE_PRIMITIVE,
       depthWriteEnabled: true,
       depthCompare: "less-equal"
     });
@@ -264,14 +316,16 @@ class HorizonRenderer {
       vertexEntryPoint: "vs_tree",
       vertexBuffers: treeVertexBuffers,
       fragmentEntryPoint: "fs_tree",
-      primitive: openPrimitive,
+      primitive: DOUBLE_SIDED_PRIMITIVE,
       depthWriteEnabled: true,
       depthCompare: "less-equal"
     });
 
+    const prepassBase = { device: this.device, layout: pipelineLayout, shaderModule, sampleCount };
     this.depthPrepassPipelines = {
-      mesh: createDepthPrepassPipeline({ device: this.device, layout: pipelineLayout, shaderModule, vertexEntryPoint: "vs_mesh_depth", vertexBuffers: meshVertexBuffers }),
-      tree: createDepthPrepassPipeline({ device: this.device, layout: pipelineLayout, shaderModule, vertexEntryPoint: "vs_tree", fragmentEntryPoint: "fs_tree_depth", vertexBuffers: treeVertexBuffers })
+      mesh: createDepthPrepassPipeline({ ...prepassBase, vertexEntryPoint: "vs_mesh_depth", vertexBuffers: meshVertexBuffers, primitive: SOLID_SURFACE_PRIMITIVE }),
+      movingMesh: createDepthPrepassPipeline({ ...prepassBase, vertexEntryPoint: "vs_moving_mesh_depth", vertexBuffers: movingVertexBuffers, primitive: SOLID_SURFACE_PRIMITIVE }),
+      tree: createDepthPrepassPipeline({ ...prepassBase, vertexEntryPoint: "vs_tree", fragmentEntryPoint: "fs_tree_depth", vertexBuffers: treeVertexBuffers, primitive: DOUBLE_SIDED_PRIMITIVE })
     };
   }
 
@@ -281,10 +335,38 @@ class HorizonRenderer {
       usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST
     });
 
+    this.indexBuffer = this.device.createBuffer({
+      size: evenIndexCount(TOTAL_BUFFER_INDICES) * BYTES_PER_INDEX,
+      usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST
+    });
+
     this.treeInstanceBuffer = this.device.createBuffer({
       size: MAX_TREE_INSTANCES * TREE_INSTANCE_BYTES,
       usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST
     });
+  }
+
+  setMovingPartLibrary({ vertexData, indexData, parts, instanceCapacity }) {
+    if (!this.device) return;
+    this.movingInstanceBuffer = this.device.createBuffer({ size: instanceCapacity * MOVING_INSTANCE_BYTES, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
+    this.movingPartVertexBuffer = this.device.createBuffer({ size: Math.max(MIN_GPU_BUFFER_BYTES, vertexData.byteLength), usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
+    this.movingPartIndexBuffer = this.device.createBuffer({ size: Math.max(MIN_GPU_BUFFER_BYTES, indexData.byteLength), usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST });
+    this.device.queue.writeBuffer(this.movingPartVertexBuffer, 0, vertexData);
+    this.device.queue.writeBuffer(this.movingPartIndexBuffer, 0, indexData);
+    this.movingParts = parts;
+  }
+
+  uploadMovingInstances(batch) {
+    this.movingDraws = [];
+    if (!this.device || !this.movingParts) return;
+    for (let part = 0; part < batch.counts.length; part++) {
+      const instanceCount = batch.counts[part];
+      if (instanceCount === 0) continue;
+      const firstInstance = batch.regionStarts[part];
+      const firstFloat = firstInstance * MOVING_INSTANCE_FLOATS;
+      this.device.queue.writeBuffer(this.movingInstanceBuffer, firstInstance * MOVING_INSTANCE_BYTES, batch.data.buffer, batch.data.byteOffset + firstFloat * 4, instanceCount * MOVING_INSTANCE_BYTES);
+      this.movingDraws.push({ mesh: this.movingParts[part], firstInstance, instanceCount });
+    }
   }
 
   createLeafAtlasTexture(mipChain) {
@@ -325,14 +407,21 @@ class HorizonRenderer {
     this.treeFieldVersion++;
   }
 
-  uploadSegmentSlot(slotIndex, floatData, vertCount) {
-    const vertexCount = Math.min(Math.max(0, Math.floor(vertCount)), VERTS_PER_SEGMENT);
-    this.slotCounts[slotIndex] = vertexCount;
+  uploadSegmentSlot(slotIndex, { vertexData, vertexCount, indexData, indexCount }) {
+    const region = { firstVertex: slotIndex * VERTS_PER_SEGMENT, firstIndex: slotIndex * INDICES_PER_SEGMENT, vertexCapacity: VERTS_PER_SEGMENT, indexCapacity: INDICES_PER_SEGMENT };
+    this.slotIndexCounts[slotIndex] = this.uploadIndexedMesh(region, { vertexData, vertexCount, indexData, indexCount });
     this.slotsVersion++;
-    if (!this.device || vertexCount === 0) return;
-    this.recordSlotCenter(slotIndex, floatData, vertexCount);
-    const byteOffset = slotIndex * VERTS_PER_SEGMENT * BYTES_PER_VERT;
-    this.device.queue.writeBuffer(this.vertexBuffer, byteOffset, floatData.buffer, floatData.byteOffset, vertexCount * BYTES_PER_VERT);
+    if (this.slotIndexCounts[slotIndex] > 0) this.recordSlotCenter(slotIndex, vertexData, Math.min(vertexCount, region.vertexCapacity));
+  }
+
+  uploadIndexedMesh({ firstVertex, firstIndex, vertexCapacity, indexCapacity }, { vertexData, vertexCount, indexData, indexCount }) {
+    const safeIndexCount = Math.min(Math.max(0, Math.floor(indexCount)), indexCapacity);
+    if (!this.device || safeIndexCount === 0) return 0;
+    const safeVertexCount = Math.min(vertexCount, vertexCapacity);
+    this.device.queue.writeBuffer(this.vertexBuffer, firstVertex * BYTES_PER_VERT, vertexData.buffer, vertexData.byteOffset, safeVertexCount * BYTES_PER_VERT);
+    const uploadedIndexCount = Math.min(evenIndexCount(safeIndexCount), indexCapacity);
+    this.device.queue.writeBuffer(this.indexBuffer, firstIndex * BYTES_PER_INDEX, indexData.buffer, indexData.byteOffset, uploadedIndexCount * BYTES_PER_INDEX);
+    return safeIndexCount;
   }
 
   recordSlotCenter(slotIndex, floatData, vertexCount) {
@@ -347,36 +436,37 @@ class HorizonRenderer {
       }
     }
     for (let axis = 0; axis < 3; axis++) this.slotCenters[slotIndex * 3 + axis] = (lowest[axis] + highest[axis]) * 0.5;
+    this.slotRadii[slotIndex] = Math.hypot(highest[0] - lowest[0], highest[1] - lowest[1], highest[2] - lowest[2]) * 0.5;
   }
 
   clearSegmentSlot(slotIndex) {
-    this.slotCounts[slotIndex] = 0;
+    this.slotIndexCounts[slotIndex] = 0;
     this.slotsVersion++;
     this.treeField.clearSlot(slotIndex);
     this.treeFieldVersion++;
   }
 
-  uploadDynamicMesh(floatData, vertCount) {
-    if (!this.device) return;
-    const safeVertCount = Math.min(vertCount, DYNAMIC_MESH_MAX_VERTS);
-    const byteOffset = DYNAMIC_VERT_OFFSET * BYTES_PER_VERT;
-    const byteLength = safeVertCount * BYTES_PER_VERT;
-    if (byteLength > 0) this.device.queue.writeBuffer(this.vertexBuffer, byteOffset, floatData.buffer, floatData.byteOffset, byteLength);
+  uploadDynamicMesh(mesh) {
+    const region = { firstVertex: DYNAMIC_VERT_OFFSET, firstIndex: DYNAMIC_INDEX_OFFSET, vertexCapacity: DYNAMIC_MESH_MAX_VERTS, indexCapacity: DYNAMIC_MESH_MAX_VERTS };
+    return { indexCount: this.uploadIndexedMesh(region, mesh) };
   }
 
   renderFrame({ dynamicMesh = EMPTY_DYNAMIC_MESH }) {
     if (!this.device || !this.frameProjection) return;
     this.device.queue.writeBuffer(this.uniformBuffer, 0, this.uniformData.buffer, 0, UNIFORM_BUFFER_BYTES);
-    const treeBatches = this.prepareTreeBatches();
+    const view = readTreeCullingView(this.uniformData, this.quality);
+    const treeBatches = this.prepareTreeBatches(view);
     const slotOrder = this.sortSlotsNearestFirst();
+    const visibleSlotOrder = this.selectSlotsInView(slotOrder, view);
     const encoder = this.device.createCommandEncoder();
     if (this.shadowNeedsRender) this.encodeShadowPass(encoder, { dynamicMesh, slotOrder, treeBatches });
-    this.encodeDepthPrepass(encoder, { dynamicMesh, slotOrder, treeBatches });
+    if (this.quality.usesDepthPrepass) this.encodeDepthPrepass(encoder, { dynamicMesh, slotOrder: visibleSlotOrder, treeBatches });
     const pass = encoder.beginRenderPass({
       colorAttachments: [this.postChain.sceneColorAttachment()],
       depthStencilAttachment: this.postChain.sceneDepthAttachment()
     });
-    this.drawWorldMeshes(pass, { dynamicMesh, slotOrder, pipeline: this.meshPipeline, bindGroup: this.bindGroup });
+    this.drawMovingObjects(pass, this.movingMeshPipeline, this.bindGroup);
+    this.drawWorldMeshes(pass, { dynamicMesh, slotOrder: visibleSlotOrder, pipeline: this.meshPipeline, bindGroup: this.bindGroup });
     this.drawTreeBatches(pass, treeBatches, this.treePipeline, this.bindGroup);
     this.drawSky(pass);
     pass.end();
@@ -401,6 +491,7 @@ class HorizonRenderer {
       colorAttachments: [],
       depthStencilAttachment: this.postChain.depthPrepassAttachment()
     });
+    this.drawMovingObjects(pass, this.depthPrepassPipelines.movingMesh, this.bindGroup);
     this.drawWorldMeshes(pass, { dynamicMesh, slotOrder, pipeline: this.depthPrepassPipelines.mesh, bindGroup: this.bindGroup });
     this.drawTreeBatches(pass, treeBatches, this.depthPrepassPipelines.tree, this.bindGroup);
     pass.end();
@@ -412,17 +503,27 @@ class HorizonRenderer {
     pass.draw(SKY_TRIANGLE_VERTEX_COUNT, 1, 0, 0);
   }
 
+  drawMovingObjects(pass, pipeline, bindGroup) {
+    if (this.movingDraws.length === 0) return;
+    pass.setPipeline(pipeline);
+    pass.setBindGroup(0, bindGroup);
+    pass.setVertexBuffer(0, this.movingPartVertexBuffer);
+    pass.setVertexBuffer(1, this.movingInstanceBuffer);
+    pass.setIndexBuffer(this.movingPartIndexBuffer, INDEX_FORMAT);
+    for (const { mesh, firstInstance, instanceCount } of this.movingDraws) {
+      pass.drawIndexed(mesh.indexCount, instanceCount, mesh.firstIndex, mesh.baseVertex, firstInstance);
+    }
+  }
+
   drawWorldMeshes(pass, { dynamicMesh, slotOrder, pipeline, bindGroup }) {
     pass.setPipeline(pipeline);
     pass.setBindGroup(0, bindGroup);
     pass.setVertexBuffer(0, this.vertexBuffer);
-    const groundVertexCount = Math.min(dynamicMesh.groundVertexCount, DYNAMIC_MESH_MAX_VERTS);
-    const vehiclesAndParticlesVertexCount = Math.min(dynamicMesh.vertexCount, DYNAMIC_MESH_MAX_VERTS) - groundVertexCount;
-    if (vehiclesAndParticlesVertexCount > 0) pass.draw(vehiclesAndParticlesVertexCount, 1, DYNAMIC_VERT_OFFSET + groundVertexCount, 0);
+    pass.setIndexBuffer(this.indexBuffer, INDEX_FORMAT);
     for (const slotIndex of slotOrder) {
-      if (this.slotCounts[slotIndex] > 0) pass.draw(this.slotCounts[slotIndex], 1, slotIndex * VERTS_PER_SEGMENT, 0);
+      pass.drawIndexed(this.slotIndexCounts[slotIndex], 1, slotIndex * INDICES_PER_SEGMENT, slotIndex * VERTS_PER_SEGMENT, 0);
     }
-    if (groundVertexCount > 0) pass.draw(groundVertexCount, 1, DYNAMIC_VERT_OFFSET, 0);
+    if (dynamicMesh.indexCount > 0) pass.drawIndexed(dynamicMesh.indexCount, 1, DYNAMIC_INDEX_OFFSET, DYNAMIC_VERT_OFFSET, 0);
   }
 
   sortSlotsNearestFirst() {
@@ -433,7 +534,7 @@ class HorizonRenderer {
     if (cache.version === this.slotsVersion && cameraMovement < SLOT_ORDER_REFRESH_MOVEMENT_METERS) return cache.order;
     let filledSlotCount = 0;
     for (let slotIndex = 0; slotIndex < MAX_SEGMENTS; slotIndex++) {
-      if (this.slotCounts[slotIndex] === 0) continue;
+      if (this.slotIndexCounts[slotIndex] === 0) continue;
       const centerX = this.slotCenters[slotIndex * 3] - camera[0];
       const centerY = this.slotCenters[slotIndex * 3 + 1] - camera[1];
       const centerZ = this.slotCenters[slotIndex * 3 + 2] - camera[2];
@@ -446,9 +547,18 @@ class HorizonRenderer {
     return cache.order;
   }
 
-  prepareTreeBatches() {
+  selectSlotsInView(slotOrder, view) {
+    let visibleCount = 0;
+    for (const slotIndex of slotOrder) {
+      const firstAxis = slotIndex * 3;
+      const center = { x: this.slotCenters[firstAxis], y: this.slotCenters[firstAxis + 1], z: this.slotCenters[firstAxis + 2] };
+      if (isSphereInViewCone(view, center, this.slotRadii[slotIndex] + SLOT_CULL_MARGIN_METERS)) this.visibleSlotOrder[visibleCount++] = slotIndex;
+    }
+    return this.visibleSlotOrder.subarray(0, visibleCount);
+  }
+
+  prepareTreeBatches(view) {
     if (!this.treeMeshes) return [];
-    const view = readTreeCullingView(this.uniformData);
     const cache = this.treeBatchCache;
     cache.framesSinceBuild++;
     if (!this.isTreeBatchCacheStale(view)) return cache.batches;
@@ -496,15 +606,15 @@ function writeFrameUniforms(renderer, { camera, biome, fieldOfView, nearPlane, f
   const aspect = renderer.canvas.width / Math.max(1, renderer.canvas.height);
   mat4Perspective(frameProjectionMatrix, fieldOfView, aspect, nearPlane, farPlane);
   mat4LookAt(
-    frameViewMatrix,
-    [camera.x, camera.y, camera.z],
-    [camera.lookX, camera.lookY, camera.lookZ],
+    frameCameraRelativeViewMatrix,
+    [0, 0, 0],
+    [camera.lookX - camera.x, camera.lookY - camera.y, camera.lookZ - camera.z],
     [0, 1, 0]
   );
-  mat4Multiply(frameViewProjectionMatrix, frameProjectionMatrix, frameViewMatrix);
+  mat4Multiply(frameCameraRelativeViewProjectionMatrix, frameProjectionMatrix, frameCameraRelativeViewMatrix);
 
   const uniforms = renderer.uniformData;
-  uniforms.set(frameViewProjectionMatrix, 0);
+  uniforms.set(frameCameraRelativeViewProjectionMatrix, 0);
 
   const basis = computeCameraBasis(camera);
   const slot = UNIFORM_VEC4_SLOT;
@@ -521,24 +631,24 @@ function writeFrameUniforms(renderer, { camera, biome, fieldOfView, nearPlane, f
   setUniformVec4(uniforms, slot.weatherShoulderColor, biome.shoulderColor[0], biome.shoulderColor[1], biome.shoulderColor[2], 1);
   setUniformVec4(uniforms, slot.weatherStripeColor, biome.stripeColor[0], biome.stripeColor[1], biome.stripeColor[2], 1);
   setUniformVec4(uniforms, slot.weatherWaterColor, biome.waterColor[0], biome.waterColor[1], biome.waterColor[2], 1);
-  setUniformVec4(uniforms, slot.qualityParams, renderer.quality.detailFadeStartMeters, renderer.quality.detailFadeEndMeters, MSAA_SAMPLE_COUNT, 0);
+  setUniformVec4(uniforms, slot.qualityParams, renderer.quality.detailFadeStartMeters, renderer.quality.detailFadeEndMeters, renderer.quality.msaaSampleCount, 0);
   renderer.shadowNeedsRender = updateSunShadow(uniforms, { camera, sunDirection: biome.sunDir, quality: renderer.quality });
   renderer.setFrameProjection({ nearPlane, farPlane, tanHalfFieldOfView: Math.tan(fieldOfView * 0.5), aspect });
 }
 
-function createDepthPrepassPipeline({ device, layout, shaderModule, vertexEntryPoint, fragmentEntryPoint, vertexBuffers }) {
+function createDepthPrepassPipeline({ device, layout, shaderModule, sampleCount, vertexEntryPoint, fragmentEntryPoint, vertexBuffers, primitive }) {
   const descriptor = {
     layout,
     vertex: { module: shaderModule, entryPoint: vertexEntryPoint, buffers: vertexBuffers },
-    primitive: { topology: "triangle-list", cullMode: "none" },
-    multisample: { count: MSAA_SAMPLE_COUNT },
+    primitive,
+    multisample: { count: sampleCount },
     depthStencil: { format: DEPTH_FORMAT, depthWriteEnabled: true, depthCompare: "less" }
   };
   if (fragmentEntryPoint) descriptor.fragment = { module: shaderModule, entryPoint: fragmentEntryPoint, targets: [] };
   return device.createRenderPipeline(descriptor);
 }
 
-function createSceneRenderPipeline({ device, layout, shaderModule, colorFormat, vertexEntryPoint, vertexBuffers, fragmentEntryPoint, primitive, depthWriteEnabled, depthCompare }) {
+function createSceneRenderPipeline({ device, layout, shaderModule, colorFormat, sampleCount, vertexEntryPoint, vertexBuffers, fragmentEntryPoint, primitive, depthWriteEnabled, depthCompare }) {
   const vertex = { module: shaderModule, entryPoint: vertexEntryPoint };
   if (vertexBuffers) vertex.buffers = vertexBuffers;
   return device.createRenderPipeline({
@@ -550,7 +660,7 @@ function createSceneRenderPipeline({ device, layout, shaderModule, colorFormat, 
       targets: [{ format: colorFormat }]
     },
     primitive,
-    multisample: { count: MSAA_SAMPLE_COUNT },
+    multisample: { count: sampleCount },
     depthStencil: {
       format: DEPTH_FORMAT,
       depthWriteEnabled,
@@ -578,7 +688,7 @@ function packTreeMeshLibrary(speciesMeshes) {
   return { placements, vertexBytes, indices };
 }
 
-function readTreeCullingView(uniforms) {
+function readTreeCullingView(uniforms, quality) {
   const position = UNIFORM_VEC4_SLOT.camPosAndTime * 4;
   const forward = UNIFORM_VEC4_SLOT.camForwardAndAspect * 4;
   const tanHalfFov = uniforms[UNIFORM_VEC4_SLOT.camRightAndFov * 4 + 3];
@@ -588,8 +698,21 @@ function readTreeCullingView(uniforms) {
     x: uniforms[position], y: uniforms[position + 1], z: uniforms[position + 2],
     forwardX: uniforms[forward], forwardY: uniforms[forward + 1], forwardZ: uniforms[forward + 2],
     tanHalfDiagonal: tanHalfFov * Math.hypot(1, aspect),
-    carSpeed
+    carSpeed,
+    lodDistanceScale: quality.treeLodDistanceScale
   };
+}
+
+function isSphereInViewCone(view, center, radius) {
+  const toCenterX = center.x - view.x;
+  const toCenterY = center.y - view.y;
+  const toCenterZ = center.z - view.z;
+  const forwardDistance = toCenterX * view.forwardX + toCenterY * view.forwardY + toCenterZ * view.forwardZ;
+  if (forwardDistance < -radius) return false;
+  const distanceSquared = toCenterX * toCenterX + toCenterY * toCenterY + toCenterZ * toCenterZ;
+  const lateralDistance = Math.sqrt(Math.max(0, distanceSquared - forwardDistance * forwardDistance));
+  const radiusAcrossConeEdge = radius * Math.hypot(1, view.tanHalfDiagonal);
+  return lateralDistance <= Math.max(forwardDistance, 0) * view.tanHalfDiagonal + radiusAcrossConeEdge;
 }
 
 function computeCameraBasis(camera) {

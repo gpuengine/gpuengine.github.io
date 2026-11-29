@@ -3,14 +3,17 @@
 
 const CURB_CAP_WIDTH = 0.32;
 const CURB_CAP_COLOR = [0.70, 0.69, 0.66];
+const PAVEMENT_STONE_TONES = Object.freeze({
+  warmConcrete: [0.64, 0.62, 0.58],
+  limestone: [0.74, 0.72, 0.67],
+  blueGranite: [0.53, 0.55, 0.57],
+  greyConcrete: [0.60, 0.60, 0.58],
+  sandstone: [0.70, 0.66, 0.59],
+  roughMarble: [0.78, 0.77, 0.74]
+});
 const PAVEMENT_SURFACES = Object.freeze([
   null,
-  { color: [0.66, 0.60, 0.50], material: MATERIAL.PAVING, variant: 0.8 },
-  { color: [0.76, 0.72, 0.65], material: MATERIAL.ASHLAR, variant: 0.2 },
-  { color: [0.44, 0.48, 0.53], material: MATERIAL.PAVING, variant: 0.8 },
-  { color: [0.50, 0.49, 0.48], material: MATERIAL.PAVING, variant: PAVING_PATTERN_VARIANT.setts },
-  { color: [0.72, 0.67, 0.58], material: MATERIAL.PAVING, variant: PAVING_PATTERN_VARIANT.slab },
-  { color: [0.66, 0.66, 0.64], material: MATERIAL.ASHLAR, variant: 0.2 }
+  ...Object.values(PAVEMENT_STONE_TONES).map(color => Object.freeze({ color, material: MATERIAL.PAVING, variant: PAVING_PATTERN_VARIANT.slab }))
 ]);
 const SIDEWALK_CURB_TINT = 0.985;
 const ROAD_SHOULDER_WIDTH_METERS = 2.8;
@@ -29,15 +32,17 @@ const HUSK_VERGE_BLOCK_CHANCE = 0.35;
 const HUSK_VERGE_GAP_FROM_CURB_METERS = 0.12;
 const HUSK_VERGE_WIDTH_METERS = 0.8;
 const HUSK_VERGE_LIFT_METERS = 0.012;
+const HUSK_VERGE_COLOR = Object.freeze([0.40, 0.44, 0.37]);
 const FLUSH_CURB_HEIGHT_METERS = 0.01;
 const ROADSIDE_BAND_COUNT = 4;
+const VALLEY_BANK_GRASS_COLOR = Object.freeze([0.22, 0.46, 0.25]);
 const VIADUCT_PILLAR_SPACING_SEGMENTS = 5;
 const MARKING_LINE_HEIGHT_METERS = 0.022;
 const STOP_LINE_HEIGHT_METERS = 0.028;
 const MARKING_LINE_WIDTH_METERS = 0.15;
 const EDGE_LINE_CURB_OFFSET_METERS = 0.35;
 const CENTER_LINE_HALF_GAP_METERS = 0.08;
-const CURBSIDE_LANE_WIDTH_METERS = 2.1;
+const CURBSIDE_LANE_WIDTH_METERS = 2.6;
 const LANE_DASH_LENGTH_METERS = 3.0;
 const LANE_DASH_PERIOD_METERS = 9.0;
 const STOP_LINE_DEPTH_METERS = 0.45;
@@ -50,6 +55,12 @@ const LINE_OCCLUSION = 1.15;
 const STOP_LINE_OCCLUSION = 1.2;
 const WHOLE_SEGMENT = Object.freeze([[0, 1]]);
 const APPROACH = Object.freeze({ forward: 1, backward: -1 });
+const SHARP_BEND_LAWN_SURFACE = Object.freeze({ color: VALLEY_BANK_GRASS_COLOR, material: MATERIAL.TERRAIN, variant: LAWN_TERRAIN_VARIANT });
+const SHARP_BEND_VERGE_FACE_DEPTH_METERS = -0.6;
+const CHEVRON_SPACING_SEGMENTS = 2;
+const CHEVRON_POST = Object.freeze({ widthMeters: 0.12, heightMeters: 1.55, color: [0.20, 0.21, 0.23] });
+const CHEVRON_BOARD = Object.freeze({ thicknessMeters: 0.08, heightMeters: 0.62, widthMeters: 0.95, centerHeightMeters: 1.25, color: [0.98, 0.78, 0.10] });
+const CHEVRON_STRIPE = Object.freeze({ thicknessMeters: 0.02, widthMeters: 0.16, color: [0.06, 0.06, 0.07], alongOffsetsMeters: [-0.26, 0.0, 0.26] });
 
 function choosePavementSurface(info, sidewalkColor, isBridge) {
   const surface = PAVEMENT_SURFACES[info.pavementStyle];
@@ -73,7 +84,7 @@ function hasMidBlockZebra(info) {
 function buildRoadSegmentGeometry(startNode, endNode, slotBuffer) {
   startNode.obstacles = [];
   refreshCrossRoadClearance(startNode, endNode);
-  return collectObstacles(startNode.obstacles, () => pushRoadSegment(startNode, endNode, slotBuffer), startNode.y);
+  return withCoplanarBoxSeparation(() => collectObstacles(startNode.obstacles, () => pushRoadSegment(startNode, endNode, slotBuffer), startNode.y));
 }
 
 function pushRoadSegment(startNode, endNode, slotBuffer) {
@@ -95,8 +106,11 @@ function pushRoadSegmentGeometry(segment, slotBuffer) {
   if (startInfo.overBridgeStyle >= 0) offset = pushOverBridgeCrossing(slotBuffer, offset, segment);
   offset = pushRoadsideBands(slotBuffer, offset, segment);
   if (!startInfo.isIntersection && (startInfo.leftIsValley || startInfo.rightIsValley)) offset = pushValleyWater(slotBuffer, offset, segment);
-  if (!startInfo.isIntersection) offset = pushRoadsideBlocks(slotBuffer, offset, segment);
-  if (!startInfo.isIntersection) offset = pushPlannedSkyWalkways(slotBuffer, offset, segment);
+  const hasRoadsideBuildings = !startInfo.isIntersection && !startInfo.isSharpBend;
+  if (hasRoadsideBuildings) offset = pushRoadsideBlocks(slotBuffer, offset, segment);
+  if (hasRoadsideBuildings) offset = pushPlannedSkyWalkways(slotBuffer, offset, segment);
+  if (hasRoadsideBuildings) offset = pushFacadeLanterns(slotBuffer, offset, segment);
+  if (startInfo.isSharpBend) offset = pushSharpBendChevron(slotBuffer, offset, segment);
   offset = pushFarCityContent(slotBuffer, offset, startNode, segment.pointAlong, segment.roadColor);
 
   return offset / FLOATS_PER_VERT;
@@ -130,28 +144,8 @@ const STREET_FRAME_MIN_JACOBIAN = 1e-6;
 function createStreetFrame(segment) {
   const { startNode, endNode, startRoadHalfWidth, endRoadHalfWidth } = segment;
   const flagCode = streetLightingFlags(segment) * STREET_FRAME_FLAG_STRIDE;
-  const startX = startNode.x, startZ = startNode.z;
-  const chordX = endNode.x - startX, chordZ = endNode.z - startZ;
-  const startRightX = startNode.rightX, startRightZ = startNode.rightZ;
-  const rightChangeX = endNode.rightX - startRightX, rightChangeZ = endNode.rightZ - startRightZ;
-  const chordLengthSquared = chordX * chordX + chordZ * chordZ || 1.0;
-
-  function locate(pointX, pointZ) {
-    const offsetX = pointX - startX, offsetZ = pointZ - startZ;
-    let fraction = (offsetX * chordX + offsetZ * chordZ) / chordLengthSquared;
-    let lateral = (offsetX - chordX * fraction) * startRightX + (offsetZ - chordZ * fraction) * startRightZ;
-    for (let iteration = 0; iteration < STREET_FRAME_SOLVER_ITERATIONS; iteration++) {
-      const residualX = chordX * fraction + (startRightX + rightChangeX * fraction) * lateral - offsetX;
-      const residualZ = chordZ * fraction + (startRightZ + rightChangeZ * fraction) * lateral - offsetZ;
-      const alongX = chordX + rightChangeX * lateral, alongZ = chordZ + rightChangeZ * lateral;
-      const acrossX = startRightX + rightChangeX * fraction, acrossZ = startRightZ + rightChangeZ * fraction;
-      const jacobian = alongX * acrossZ - acrossX * alongZ;
-      if (Math.abs(jacobian) < STREET_FRAME_MIN_JACOBIAN) break;
-      fraction -= (residualX * acrossZ - residualZ * acrossX) / jacobian;
-      lateral -= (alongX * residualZ - alongZ * residualX) / jacobian;
-    }
-    return { fraction, lateral };
-  }
+  const basis = describeSegmentFrameBasis(startNode, endNode);
+  const locate = (pointX, pointZ) => locateInSegmentFrame(basis, pointX, pointZ);
 
   return {
     writeCoordinates(point, vertices, index) {
@@ -170,6 +164,34 @@ function streetLightingFlags(segment) {
   if (hasSidewalkLamps(-1)) flags |= STREET_FRAME_FLAG.leftSidewalkLamps;
   if (hasSidewalkLamps(1)) flags |= STREET_FRAME_FLAG.rightSidewalkLamps;
   return flags;
+}
+
+function describeSegmentFrameBasis(startNode, endNode) {
+  const chordX = endNode.x - startNode.x, chordZ = endNode.z - startNode.z;
+  return {
+    startX: startNode.x, startZ: startNode.z, chordX, chordZ,
+    startRightX: startNode.rightX, startRightZ: startNode.rightZ,
+    rightChangeX: endNode.rightX - startNode.rightX, rightChangeZ: endNode.rightZ - startNode.rightZ,
+    chordLengthSquared: chordX * chordX + chordZ * chordZ || 1.0
+  };
+}
+
+function locateInSegmentFrame(basis, pointX, pointZ) {
+  const { startX, startZ, chordX, chordZ, startRightX, startRightZ, rightChangeX, rightChangeZ, chordLengthSquared } = basis;
+  const offsetX = pointX - startX, offsetZ = pointZ - startZ;
+  let fraction = (offsetX * chordX + offsetZ * chordZ) / chordLengthSquared;
+  let lateral = (offsetX - chordX * fraction) * startRightX + (offsetZ - chordZ * fraction) * startRightZ;
+  for (let iteration = 0; iteration < STREET_FRAME_SOLVER_ITERATIONS; iteration++) {
+    const residualX = chordX * fraction + (startRightX + rightChangeX * fraction) * lateral - offsetX;
+    const residualZ = chordZ * fraction + (startRightZ + rightChangeZ * fraction) * lateral - offsetZ;
+    const alongX = chordX + rightChangeX * lateral, alongZ = chordZ + rightChangeZ * lateral;
+    const acrossX = startRightX + rightChangeX * fraction, acrossZ = startRightZ + rightChangeZ * fraction;
+    const jacobian = alongX * acrossZ - acrossX * alongZ;
+    if (Math.abs(jacobian) < STREET_FRAME_MIN_JACOBIAN) break;
+    fraction -= (residualX * acrossZ - residualZ * acrossX) / jacobian;
+    lateral -= (alongX * residualZ - alongZ * residualX) / jacobian;
+  }
+  return { fraction, lateral };
 }
 
 function makeSegmentPointFunctions(startNode, endNode) {
@@ -198,14 +220,15 @@ function shadeRoadColor(isAlternateSegment) {
   return liveWeatherColor(LIVE_WEATHER_COLOR.road, isAlternateSegment ? 1.0 : 0.94);
 }
 
-function pushSegmentStrip(vertices, offset, segment, { startLaterals, endLaterals, heights, color, material, variant, occlusion }) {
+function pushSegmentStrip(vertices, offset, segment, { startLaterals, endLaterals, heights, color, material, variant, occlusion, faceLateralSign = 0 }) {
   const { pointAtStart, pointAtEnd } = segment;
-  return pushQuad(
-    vertices, offset,
+  const corners = [
     pointAtStart(startLaterals[0], heights[0]), pointAtEnd(endLaterals[0], heights[1]),
-    pointAtEnd(endLaterals[1], heights[2]), pointAtStart(startLaterals[1], heights[3]),
-    color, material, variant, occlusion
-  );
+    pointAtEnd(endLaterals[1], heights[2]), pointAtStart(startLaterals[1], heights[3])
+  ];
+  if (faceLateralSign === 0) return pushQuad(vertices, offset, ...corners, color, material, variant, occlusion);
+  const outward = subtractPoints(pointAtStart(startLaterals[0] + faceLateralSign, heights[0]), corners[0]);
+  return pushFacingQuad(vertices, offset, ...corners, outward, { color, material, variant, occlusion });
 }
 
 function pushRoadSurface(vertices, offset, segment) {
@@ -235,13 +258,15 @@ function pushShoulderSlabs(vertices, offset, segment) {
     ...slab,
     startLaterals: [-startOuterEdge, -startOuterEdge],
     endLaterals: [-endOuterEdge, -endOuterEdge],
-    heights: [0, 0, subSlabDepth, subSlabDepth]
+    heights: [0, 0, subSlabDepth, subSlabDepth],
+    faceLateralSign: -1
   });
   if (!startNode.hidesRightSide) offset = pushSegmentStrip(vertices, offset, segment, {
     ...slab,
     startLaterals: [startOuterEdge, startOuterEdge],
     endLaterals: [endOuterEdge, endOuterEdge],
-    heights: [subSlabDepth, subSlabDepth, 0, 0]
+    heights: [subSlabDepth, subSlabDepth, 0, 0],
+    faceLateralSign: 1
   });
   return offset;
 }
@@ -270,10 +295,6 @@ function pushIntersectionApproach(vertices, offset, segment) {
   });
 
   if (startInfo.isCrosswalk) offset = pushIntersectionCrosswalk(vertices, offset, segment);
-  if (startInfo.inBlockIdx === 0) {
-    offset = pushManhattanTrafficSignal(vertices, offset, startNode.x, startNode.y, startNode.z, startNode.heading, -1, startRoadHalfWidth);
-    offset = pushManhattanTrafficSignal(vertices, offset, startNode.x, startNode.y, startNode.z, startNode.heading, 1, startRoadHalfWidth);
-  }
   return offset;
 }
 
@@ -350,9 +371,11 @@ function pushCurbsAndSidewalks(vertices, offset, segment) {
       ...curbFace,
       startLaterals: [side * startRoadHalfWidth, side * startRoadHalfWidth],
       endLaterals: [side * endRoadHalfWidth, side * endRoadHalfWidth],
-      heights: side < 0 ? [curbHeight, curbHeight, 0, 0] : [0, 0, curbHeight, curbHeight]
+      heights: side < 0 ? [curbHeight, curbHeight, 0, 0] : [0, 0, curbHeight, curbHeight],
+      faceLateralSign: -side
     });
-    if (isHidden) continue;
+    if (isHidden && !startInfo.isSharpBend) continue;
+    if (isHidden) offset = pushSharpBendVergeFace(vertices, offset, segment, { side, curbHeight, curbFace });
     const [startLaterals, endLaterals] = side < 0
       ? [[-startSidewalkOuter, -startRoadHalfWidth], [-endSidewalkOuter, -endRoadHalfWidth]]
       : [[startRoadHalfWidth, startSidewalkOuter], [endRoadHalfWidth, endSidewalkOuter]];
@@ -360,6 +383,61 @@ function pushCurbsAndSidewalks(vertices, offset, segment) {
     if (startInfo.isIntersection) continue;
     offset = pushCurbCap(vertices, offset, segment, side, curbHeight);
     if (hasHuskGrassVerge(segment, side)) offset = pushHuskGrassVerge(vertices, offset, segment, side, curbHeight);
+  }
+  return offset;
+}
+
+function pushSharpBendVergeFace(vertices, offset, segment, { side, curbHeight, curbFace }) {
+  const startOuter = side * (segment.startRoadHalfWidth + ROAD_SHOULDER_WIDTH_METERS);
+  const endOuter = side * (segment.endRoadHalfWidth + ROAD_SHOULDER_WIDTH_METERS);
+  const depth = SHARP_BEND_VERGE_FACE_DEPTH_METERS;
+  return pushSegmentStrip(vertices, offset, segment, {
+    ...curbFace,
+    startLaterals: [startOuter, startOuter],
+    endLaterals: [endOuter, endOuter],
+    heights: side < 0 ? [curbHeight, curbHeight, depth, depth] : [depth, depth, curbHeight, curbHeight],
+    faceLateralSign: side
+  });
+}
+
+function pushSharpBendChevron(vertices, offset, segment) {
+  const { startNode, startRoadHalfWidth, pointAlong } = segment;
+  const side = sharpCurveOutsideSide(startNode);
+  if (side === 0 || startNode.index % CHEVRON_SPACING_SEGMENTS !== 0) return offset;
+  const lateral = side * (startRoadHalfWidth + ROAD_SHOULDER_WIDTH_METERS * 0.5);
+  const yaw = startNode.heading;
+  const base = pointAlong(0.5, lateral, SIDEWALK_CURB_HEIGHT_METERS);
+  offset = pushBox(vertices, offset, {
+    center: [base[0], base[1] + CHEVRON_POST.heightMeters * 0.5, base[2]],
+    size: [CHEVRON_POST.widthMeters, CHEVRON_POST.heightMeters, CHEVRON_POST.widthMeters],
+    yaw,
+    color: CHEVRON_POST.color,
+    material: MATERIAL.METAL,
+    occlusion: 0.9
+  });
+  const boardFaceOffset = -side * (CHEVRON_POST.widthMeters + CHEVRON_BOARD.thicknessMeters) * 0.5;
+  const boardCenter = pointAlong(0.5, lateral + boardFaceOffset, SIDEWALK_CURB_HEIGHT_METERS + CHEVRON_BOARD.centerHeightMeters);
+  offset = pushBox(vertices, offset, {
+    center: boardCenter,
+    size: [CHEVRON_BOARD.thicknessMeters, CHEVRON_BOARD.heightMeters, CHEVRON_BOARD.widthMeters],
+    yaw,
+    color: CHEVRON_BOARD.color,
+    material: MATERIAL.PLASTER,
+    occlusion: 1.1
+  });
+  const stripeLateral = lateral + boardFaceOffset - side * (CHEVRON_BOARD.thicknessMeters + CHEVRON_STRIPE.thicknessMeters) * 0.5;
+  const forwardX = -Math.sin(yaw);
+  const forwardZ = -Math.cos(yaw);
+  for (const alongOffset of CHEVRON_STRIPE.alongOffsetsMeters) {
+    const stripeCenter = pointAlong(0.5, stripeLateral, SIDEWALK_CURB_HEIGHT_METERS + CHEVRON_BOARD.centerHeightMeters);
+    offset = pushBox(vertices, offset, {
+      center: [stripeCenter[0] + forwardX * alongOffset, stripeCenter[1], stripeCenter[2] + forwardZ * alongOffset],
+      size: [CHEVRON_STRIPE.thicknessMeters, CHEVRON_BOARD.heightMeters * 0.86, CHEVRON_STRIPE.widthMeters],
+      yaw,
+      color: CHEVRON_STRIPE.color,
+      material: MATERIAL.PLASTER,
+      occlusion: 1.0
+    });
   }
   return offset;
 }
@@ -396,7 +474,7 @@ function pushHuskGrassVerge(vertices, offset, segment, side, curbHeight) {
     vertices, offset,
     pointAtStart(side * (startRoadHalfWidth + innerFromCurb), vergeHeight), pointAtEnd(side * (endRoadHalfWidth + innerFromCurb), vergeHeight),
     pointAtEnd(side * (endRoadHalfWidth + outerFromCurb), vergeHeight), pointAtStart(side * (startRoadHalfWidth + outerFromCurb), vergeHeight),
-    HUSK_GRASS_COLOR, MATERIAL.TERRAIN, DRY_GRASS_TERRAIN_VARIANT, 0.97
+    HUSK_VERGE_COLOR, MATERIAL.TERRAIN, DRY_GRASS_TERRAIN_VARIANT, 0.97
   );
 }
 
@@ -568,7 +646,9 @@ function pushRoadsideBands(vertices, offset, segment) {
     if (segment.isSideHidden(side)) continue;
     for (let band = 0; band < ROADSIDE_BAND_COUNT; band++) {
       const corners = raiseBandCorners(segment, { side, band, startBandEdges, endBandEdges });
-      const surface = chooseRoadsideBandSurface({ band, sideIsValley, sideIsPark, sideIsField: sideIsFieldOf(startInfo, side), fieldStyle: startInfo.fieldStyle, isIntersection: startInfo.isIntersection, hasLawnGround: startInfo.district.groundCover === GROUND_COVER.lawn });
+      const surface = startInfo.isSharpBend
+        ? SHARP_BEND_LAWN_SURFACE
+        : chooseRoadsideBandSurface({ band, sideIsValley, sideIsPark, sideIsField: sideIsFieldOf(startInfo, side), fieldStyle: startInfo.fieldStyle, isIntersection: startInfo.isIntersection, hasLawnGround: startInfo.district.groundCover === GROUND_COVER.lawn });
       offset = pushRoadsideBandQuad(vertices, offset, side, corners, surface);
     }
   }
@@ -605,15 +685,12 @@ function endInfoMatchingSegmentLevel({ startInfo, endInfo }) {
 
 function chooseRoadsideBandSurface({ band, sideIsValley, sideIsPark, sideIsField, fieldStyle, isIntersection, hasLawnGround }) {
   if (sideIsField && !isIntersection) return fieldGroundSurface(fieldStyle);
-  if (sideIsValley && !isIntersection) {
-    if (band >= 1 && band <= 4) return { color: [0.46, 0.47, 0.49], material: MATERIAL.TERRAIN, variant: 0.85 };
-    return { color: [0.20, 0.45, 0.25], material: MATERIAL.TERRAIN, variant: 0.25 };
-  }
+  if (sideIsValley && !isIntersection) return { color: VALLEY_BANK_GRASS_COLOR, material: MATERIAL.TERRAIN, variant: LAWN_TERRAIN_VARIANT };
   if ((sideIsPark || hasLawnGround) && band <= 5 && !isIntersection) return { color: [0.20, 0.48, 0.26], material: MATERIAL.TERRAIN, variant: 0.25 };
   return { color: [0.52, 0.51, 0.49], material: MATERIAL.PAVING, variant: 0.85 };
 }
 
-const ROADSIDE_BAND_INNER_OCCLUSION = 1.0;
+const ROADSIDE_BAND_INNER_OCCLUSION = 0.96;
 const ROADSIDE_BAND_OUTER_OCCLUSION = 0.94;
 
 function pushRoadsideBandQuad(vertices, offset, side, { startInner, endInner, startOuter, endOuter }, { color, material, variant }) {
@@ -629,12 +706,13 @@ function pushRoadsideBandQuad(vertices, offset, side, { startInner, endInner, st
 function pushValleyWater(vertices, offset, segment) {
   const { startInfo, startRoadHalfWidth, pointAtStart, pointAtEnd } = segment;
   const valleySide = startInfo.leftIsValley ? -1 : 1;
+  if (segment.isSideHidden(valleySide)) return offset;
   const waterInnerLateral = (startRoadHalfWidth + 7.2) * valleySide;
   const waterMidLateral   = (startRoadHalfWidth + 22.5) * valleySide;
   const waterOuterLateral = (startRoadHalfWidth + 41.0) * valleySide;
   const waterNearLateral = Math.min(waterInnerLateral, waterOuterLateral);
   const waterFarLateral = Math.max(waterInnerLateral, waterOuterLateral);
-  const waterElevation = startInfo.waterStyle === 0 ? -0.55 : (startInfo.waterStyle === 1 ? -1.35 : -2.35);
+  const waterElevation = valleyWaterLevel(startInfo.waterStyle);
   const waterSurfaceColor = startInfo.waterStyle === 1 ? [0.14, 0.56, 0.72] : liveWeatherColor(LIVE_WEATHER_COLOR.water);
   const flow = startInfo.waterStyle === 0 ? 0.35 : (startInfo.waterStyle === 1 ? 1.65 : 1.35);
 
@@ -662,6 +740,8 @@ function pushRoadsideBlocks(vertices, offset, segment) {
       offset = pushManhattanWaterFeatureSide(vertices, offset, x, y, z, heading, side, index, startInfo.inBlockIdx, startRoadHalfWidth, startInfo.waterStyle);
     } else if (sideIsFieldOf(startInfo, side)) {
       offset = pushOpenFieldSide(vertices, offset, { pointAlong: segment.pointAlong, info: startInfo, side, heading, segmentIndex: index });
+    } else if (isParkSide && startInfo.isGardenDrive) {
+      offset = pushGardenDriveSide(vertices, offset, { segment, side });
     } else if (isParkSide) {
       offset = pushManhattanParkBlock(vertices, offset, x, y, z, heading, side, index, startInfo.inBlockIdx, startRoadHalfWidth, startInfo.parkTheme);
     } else {
@@ -670,6 +750,8 @@ function pushRoadsideBlocks(vertices, offset, segment) {
         segIndex: index,
         inBlockIdx: startInfo.inBlockIdx,
         roadHalfWidth: startRoadHalfWidth,
+        groundDropMeters: Math.max(0, y - segment.endNode.y),
+        edgeNode: startNode,
         district: startInfo.district
       });
     }

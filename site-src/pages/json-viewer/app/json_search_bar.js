@@ -1,6 +1,7 @@
 import { LitElement, html, css } from "lit";
 import { boxSizingStyles, toolbarStyles } from "./shared_styles.js";
 import { SEARCH_SCOPE } from "./text_search.js";
+import { searchIcon, previousIcon, nextIcon } from "./toolbar_icons.js";
 
 const SEARCH_DEBOUNCE_MILLISECONDS = 220;
 const SEARCH_DIRECTION = Object.freeze({ NEXT: 1, PREVIOUS: -1 });
@@ -24,11 +25,26 @@ export class JsonSearchBar extends LitElement {
       min-width: 0;
     }
 
-    .search-input {
+    .search-field {
+      position: relative;
       flex: 1;
       min-width: 6rem;
+      display: flex;
+      align-items: center;
+    }
+
+    .search-field .icon {
+      position: absolute;
+      left: 0.5rem;
+      color: var(--muted);
+      pointer-events: none;
+    }
+
+    .search-input {
+      flex: 1;
+      min-width: 0;
       height: 1.9rem;
-      padding: 0 0.6rem;
+      padding: 0 0.5rem 0 1.85rem;
       border: 1px solid var(--line);
       border-radius: 6px;
       background: var(--bg);
@@ -46,7 +62,9 @@ export class JsonSearchBar extends LitElement {
     }
 
     .scope-select {
+      flex: none;
       height: 1.9rem;
+      padding: 0 0.2rem;
       border: 1px solid var(--line);
       border-radius: 6px;
       background: var(--surface);
@@ -54,8 +72,11 @@ export class JsonSearchBar extends LitElement {
       font: 0.8rem system-ui, sans-serif;
     }
 
+    .result-label:empty {
+      display: none;
+    }
+
     .result-label {
-      min-width: 4.5rem;
       color: var(--muted);
       font: 0.78rem var(--mono);
       text-align: right;
@@ -88,23 +109,25 @@ export class JsonSearchBar extends LitElement {
   }
 
   render() {
-    const placeholder = this.isDisabled ? this.disabledReason : "Search keys and values";
+    const placeholder = this.isDisabled ? this.disabledReason : "Search";
     return html`
-      <input class="search-input" type="search" .value=${this.query} placeholder=${placeholder} aria-label="Search JSON"
-        title=${this.isDisabled ? this.disabledReason : "Search (Ctrl+F). Enter: next, Shift+Enter: previous"}
-        ?disabled=${this.isDisabled} spellcheck="false" @input=${this.#handleInput} @keydown=${this.#handleKeyDown}>
+      <label class="search-field">${searchIcon}
+        <input class="search-input" type="search" .value=${this.query} placeholder=${placeholder} aria-label="Search JSON"
+          title=${this.isDisabled ? this.disabledReason : "Search (Ctrl+F). Enter: next, Shift+Enter: previous"}
+          ?disabled=${this.isDisabled} spellcheck="false" @input=${this.#handleInput} @keydown=${this.#handleKeyDown}>
+      </label>
       <button class="tool-button tool-button--icon" title="Match case" aria-label="Match case"
         aria-pressed=${String(this.isCaseSensitive)} ?disabled=${this.isDisabled} @click=${this.#toggleCaseSensitive}>Aa</button>
-      <select class="scope-select" aria-label="Search in" ?disabled=${this.isDisabled} @change=${this.#handleScopeChange}>
-        <option value=${SEARCH_SCOPE.KEYS_AND_VALUES} ?selected=${this.scope === SEARCH_SCOPE.KEYS_AND_VALUES}>Keys &amp; values</option>
+      <select class="scope-select" aria-label="Search in" title="Search in" ?disabled=${this.isDisabled} @change=${this.#handleScopeChange}>
+        <option value=${SEARCH_SCOPE.KEYS_AND_VALUES} ?selected=${this.scope === SEARCH_SCOPE.KEYS_AND_VALUES}>All</option>
         <option value=${SEARCH_SCOPE.KEYS} ?selected=${this.scope === SEARCH_SCOPE.KEYS}>Keys</option>
         <option value=${SEARCH_SCOPE.VALUES} ?selected=${this.scope === SEARCH_SCOPE.VALUES}>Values</option>
       </select>
       <span class="result-label" aria-live="polite">${this.resultLabel}</span>
       <button class="tool-button tool-button--icon" title="Previous match (Shift+Enter)" aria-label="Previous match"
-        ?disabled=${!this.hasResults} @click=${() => this.#step(SEARCH_DIRECTION.PREVIOUS)}>↑</button>
+        ?disabled=${!this.hasResults} @click=${() => this.#step(SEARCH_DIRECTION.PREVIOUS)}>${previousIcon}</button>
       <button class="tool-button tool-button--icon" title="Next match (Enter)" aria-label="Next match"
-        ?disabled=${!this.hasResults} @click=${() => this.#step(SEARCH_DIRECTION.NEXT)}>↓</button>
+        ?disabled=${!this.hasResults} @click=${() => this.#step(SEARCH_DIRECTION.NEXT)}>${nextIcon}</button>
     `;
   }
 

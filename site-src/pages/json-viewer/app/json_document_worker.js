@@ -5,6 +5,7 @@ import {
 import { createTreeLayout, toggleNode, setExpansionMode, revealNode, describeRows, EXPANSION_MODE } from "./tree_layout.js";
 import { mapOffsetsToNodes } from "./text_search.js";
 import { createGpuTextSearch } from "./gpu_text_search.js";
+import { buildDocumentShape } from "./json_shape.js";
 
 const MAX_RAW_MATCHES = 200_000;
 const DOCUMENT_STATUS = Object.freeze({ VALID: "valid", INVALID: "invalid", EMPTY: "empty" });
@@ -15,7 +16,8 @@ const session = {
   layout: null,
   documentVersion: 0,
   layoutRevision: 0,
-  gpuSearchPromise: null
+  gpuSearchPromise: null,
+  cachedShape: null
 };
 
 const COMMANDS = {
@@ -30,6 +32,7 @@ const COMMANDS = {
     return { ...summary, rowIndex };
   },
   describeNode: ({ nodeIndex }) => describeNode(nodeIndex),
+  shape: () => describeDocumentShape(),
   nodeText: ({ nodeIndex, part }) => ({ text: part === "key" ? readRawKeyWithQuotes(requireDocument(), nodeIndex) : readRawValue(requireDocument(), nodeIndex) }),
   copyPart: ({ nodeIndex, part }) => ({ text: readCopyText(requireDocument(), nodeIndex, part) }),
   format: ({ indentUnit }) => ({ text: formatNodeRange(requireDocument(), 0, indentUnit) }),
@@ -82,6 +85,14 @@ function loadText(text) {
       rowCount: session.layout ? session.layout.rowCount : 0
     };
   }
+}
+
+function describeDocumentShape() {
+  const document = requireDocument();
+  if (session.cachedShape?.documentVersion !== document.version) {
+    session.cachedShape = { documentVersion: document.version, root: buildDocumentShape(document) };
+  }
+  return session.cachedShape;
 }
 
 function changeLayout(applyChange) {

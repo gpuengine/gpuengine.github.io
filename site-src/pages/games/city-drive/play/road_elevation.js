@@ -99,6 +99,10 @@ function sideIsValleyOf(info, side) {
 const OUTER_GROUND_BAND = 4;
 const FIRST_ROLLING_PARK_BAND = 2;
 
+const VALLEY_FIRST_BANK_SEGMENT = 3;
+const VALLEY_BANK_SEGMENTS = 3;
+const VALLEY_WATER_LEVELS_METERS = Object.freeze([-0.55, -1.35, -2.35]);
+const LOCAL_GROUND_SEARCH_RADIUS_METERS = 130;
 const ROAD_SURFACE_HEIGHT_METERS = 0.0;
 const SIDEWALK_HEIGHT_METERS = 0.18;
 const GROUND_BAND_OFFSETS_METERS = Object.freeze([2.8, 7.2, 15.6, 27.6, 42.6]);
@@ -108,7 +112,7 @@ function groundHeightAtLateral(node, lateralOffset, worldX, worldZ) {
   const distanceFromCenter = Math.abs(lateralOffset);
   const side = lateralOffset < 0 ? -1 : 1;
   if (distanceFromCenter <= info.roadHalfWidth) return ROAD_SURFACE_HEIGHT_METERS;
-  if (side < 0 ? node.hidesLeftSide : node.hidesRightSide) return SIDEWALK_HEIGHT_METERS;
+  if (side < 0 ? node.hidesLeftSide : node.hidesRightSide) return hiddenSideGroundHeight(info, distanceFromCenter);
   if (info.isIntersection) return 0.02;
   const bandEdges = GROUND_BAND_OFFSETS_METERS.map(bandOffset => info.roadHalfWidth + bandOffset);
   if (distanceFromCenter <= bandEdges[0]) return SIDEWALK_HEIGHT_METERS;
@@ -120,6 +124,11 @@ function groundHeightAtLateral(node, lateralOffset, worldX, worldZ) {
     }
   }
   return SIDEWALK_HEIGHT_METERS;
+}
+
+function hiddenSideGroundHeight(info, distanceFromCenter) {
+  if (!info.isSharpBend || distanceFromCenter <= info.roadHalfWidth + ROAD_SHOULDER_WIDTH_METERS) return SIDEWALK_HEIGHT_METERS;
+  return SHARP_BEND_UNDERLAY_HEIGHT;
 }
 
 function bandHeightAt(worldX, worldZ, lateralOffset, band, blockInfo) {
@@ -135,7 +144,136 @@ function bandHeightAt(worldX, worldZ, lateralOffset, band, blockInfo) {
 
 function valleyBandHeight(band, blockInfo) {
   if (band < 2 || band >= OUTER_GROUND_BAND) return SIDEWALK_HEIGHT_METERS;
-  return lerp(SIDEWALK_HEIGHT_METERS, valleyBasinDepth(blockInfo.waterStyle), blockProgressEnvelope(blockInfo.inBlockIdx));
+  return lerp(SIDEWALK_HEIGHT_METERS, valleyBasinDepth(blockInfo.waterStyle), valleyEnvelope(blockInfo.inBlockIdx));
+}
+
+function valleyEnvelope(indexInBlock) {
+  const rise = clamp((indexInBlock - VALLEY_FIRST_BANK_SEGMENT) / VALLEY_BANK_SEGMENTS, 0.0, 1.0);
+  const fall = clamp((MANHATTAN_BLOCK_PERIOD - 1 - indexInBlock) / VALLEY_BANK_SEGMENTS, 0.0, 1.0);
+  return smoothRamp(rise) * smoothRamp(fall);
+}
+
+function smoothRamp(fraction) {
+  return fraction * fraction * (3.0 - 2.0 * fraction);
+}
+
+function valleyWaterLevel(waterStyle) {
+  return VALLEY_WATER_LEVELS_METERS[waterStyle] ?? VALLEY_WATER_LEVELS_METERS[0];
+}
+
+function isValleyFullyFlooded(indexInBlock) {
+  return valleyEnvelope(indexInBlock) >= 1.0;
+}
+
+function surfaceOffsetBetweenNodes(startNode, endNode, lateralOffset, alongFraction, worldX, worldZ) {
+  const banded = bandedSurfaceOffset(startNode, endNode, lateralOffset, alongFraction);
+  if (banded !== null) return banded;
+  return lerp(
+    groundHeightAtLateral(startNode, lateralOffset, worldX, worldZ),
+    groundHeightAtLateral(endNode, lateralOffset, worldX, worldZ),
+    alongFraction
+  );
+}
+
+function bandedSurfaceOffset(startNode, endNode, lateralOffset, alongFraction) {
+  const startInfo = startNode.info;
+  const side = lateralOffset < 0 ? -1 : 1;
+  if (!startInfo || !endNode.info || startInfo.isIntersection) return null;
+  if (side < 0 ? startNode.hidesLeftSide : startNode.hidesRightSide) return null;
+  if (!sideIsParkOf(startInfo, side) && !sideIsValleyOf(startInfo, side)) return null;
+  const endInfo = endNode.info.isIntersection ? { ...endNode.info, isIntersection: false } : endNode.info;
+  const distanceFromCenter = Math.abs(lateralOffset);
+  for (let band = 0; band < GROUND_BAND_OFFSETS_METERS.length - 1; band++) {
+    const startInner = startInfo.roadHalfWidth + GROUND_BAND_OFFSETS_METERS[band];
+    const startOuter = startInfo.roadHalfWidth + GROUND_BAND_OFFSETS_METERS[band + 1];
+    const endInner = endInfo.roadHalfWidth + GROUND_BAND_OFFSETS_METERS[band];
+    const endOuter = endInfo.roadHalfWidth + GROUND_BAND_OFFSETS_METERS[band + 1];
+    const inner = lerp(startInner, endInner, alongFraction);
+    const outer = lerp(startOuter, endOuter, alongFraction);
+    if (band === 0 && distanceFromCenter < inner) return null;
+    if (distanceFromCenter > outer) continue;
+    const corners = {
+      startInner: bandCornerHeight(startNode, side * startInner, band, startInfo),
+      startOuter: bandCornerHeight(startNode, side * startOuter, band + 1, startInfo),
+      endInner: bandCornerHeight(endNode, side * endInner, band, endInfo),
+      endOuter: bandCornerHeight(endNode, side * endOuter, band + 1, endInfo)
+    };
+    return interpolateBandTriangles(corners, alongFraction, (distanceFromCenter - inner) / (outer - inner), side);
+  }
+  return null;
+}
+
+function bandCornerHeight(node, lateral, band, info) {
+  return bandHeightAt(node.x + node.rightX * lateral, node.z + node.rightZ * lateral, lateral, band, info);
+}
+
+function interpolateBandTriangles({ startInner, startOuter, endInner, endOuter }, along, across, side) {
+  if (side > 0) {
+    if (along >= across) return startInner + along * (endInner - startInner) + across * (endOuter - endInner);
+    return startInner + across * (startOuter - startInner) + along * (endOuter - startOuter);
+  }
+  if (along + across <= 1.0) return startInner + along * (endInner - startInner) + across * (startOuter - startInner);
+  return endOuter + (1.0 - along) * (startOuter - endOuter) + (1.0 - across) * (endInner - endOuter);
+}
+
+function localGroundHeightAt(x, z) {
+  const nearest = nearestEdgePoint(x, z, LOCAL_GROUND_SEARCH_RADIUS_METERS);
+  if (!nearest) return SIDEWALK_HEIGHT_METERS;
+  const { edge, segmentIndex, edgePosition } = nearest;
+  const startNode = edge.nodes[segmentIndex];
+  const endNode = edge.nodes[segmentIndex + 1];
+  const alongFraction = edgePosition - segmentIndex;
+  const centerX = lerp(startNode.x, endNode.x, alongFraction);
+  const centerZ = lerp(startNode.z, endNode.z, alongFraction);
+  const centerY = lerp(startNode.y, endNode.y, alongFraction);
+  const lateral = (x - centerX) * lerp(startNode.rightX, endNode.rightX, alongFraction) + (z - centerZ) * lerp(startNode.rightZ, endNode.rightZ, alongFraction);
+  return centerY + surfaceOffsetBetweenNodes(startNode, endNode, lateral, alongFraction, x, z);
+}
+
+const farCityReachCache = new WeakMap();
+
+function highestStreamedGroundHeightAt(x, z) {
+  let highest = -Infinity;
+  for (const item of segmentStreaming.slotItems) {
+    if (!item || !item.edge) continue;
+    const height = segmentGroundHeightAt(item.edge.nodes[item.segmentIndex], item.edge.nodes[item.segmentIndex + 1], x, z);
+    if (height > highest) highest = height;
+  }
+  return highest;
+}
+
+function segmentGroundHeightAt(startNode, endNode, x, z) {
+  if (!startNode.info || !endNode.info) return -Infinity;
+  const { fraction: alongFraction, lateral } = locateInSegmentFrame(describeSegmentFrameBasis(startNode, endNode), x, z);
+  if (!(alongFraction >= 0 && alongFraction <= 1)) return -Infinity;
+  const offset = drawnGroundOffset({ startNode, endNode, lateral, alongFraction, x, z });
+  if (offset === null) return -Infinity;
+  return terrainHeightAt(x, z) + lerp(startNode.y, endNode.y, alongFraction) + offset;
+}
+
+function drawnGroundOffset({ startNode, endNode, lateral, alongFraction, x, z }) {
+  const distanceFromCenter = Math.abs(lateral);
+  const side = lateral < 0 ? -1 : 1;
+  const roadHalfWidth = startNode.info.roadHalfWidth;
+  if (distanceFromCenter > FAR_REACH) return null;
+  const isSideHidden = side < 0 ? startNode.hidesLeftSide : startNode.hidesRightSide;
+  if (isSideHidden) return distanceFromCenter >= roadHalfWidth + ROAD_SHOULDER_WIDTH_METERS ? UNDERLAY_HEIGHT : null;
+  if (distanceFromCenter <= roadHalfWidth + ROADSIDE_BAND_REACH_METERS) return surfaceOffsetBetweenNodes(startNode, endNode, lateral, alongFraction, x, z);
+  return distanceFromCenter <= cachedFarCityReach(startNode, endNode, side) ? FAR_PLAZA_HEIGHT_METERS : UNDERLAY_HEIGHT;
+}
+
+function cachedFarCityReach(startNode, endNode, side) {
+  const graphVersion = `${roadGraph.edges.size}:${roadGraph.junctions.size}`;
+  let cached = farCityReachCache.get(startNode);
+  if (!cached || cached.graphVersion !== graphVersion) {
+    cached = { graphVersion, reachBySide: new Map() };
+    farCityReachCache.set(startNode, cached);
+  }
+  if (!cached.reachBySide.has(side)) {
+    const { pointAlong } = makeSegmentPointFunctions(startNode, endNode);
+    cached.reachBySide.set(side, describeFarCityReach(startNode, pointAlong, side));
+  }
+  return cached.reachBySide.get(side);
 }
 
 function valleyBasinDepth(waterStyle) {

@@ -3,6 +3,7 @@
 
 const TRAFFIC_VEHICLE_COUNT = 12;
 const PEDESTRIAN_COUNT = 8;
+const TRAFFIC_BEND_DECELERATION = 4.0;
 const HIDDEN_ACTOR_ELEVATION = -50;
 const TRAFFIC_LOOKAHEAD_METERS = 18.0;
 const TRAFFIC_STOP_GAP_METERS = 7.0;
@@ -49,6 +50,7 @@ function initTrafficAndPedestrians() {
 function updateTrafficAndPedestrians(dt) {
   for (const vehicle of state.traffic) {
     vehicle.speed = vehicle.baseSpeed;
+    slowForSharpBendAhead(vehicle);
     slowBehindConvoyLeader(vehicle, state.traffic);
     yieldToPlayerCar(vehicle, state.car);
     updateVehicle(vehicle, dt);
@@ -76,10 +78,11 @@ function pickRandom(list) {
   return list[Math.floor(Math.random() * list.length)];
 }
 
-function pickSpawnSegment(spawnRange) {
+function pickSpawnSegment(spawnRange, { avoidsGardenDrives = false } = {}) {
   const car = state.car;
   const candidates = visibleStreamItems().filter(item => {
     if (!item.edge || item.cost < spawnRange.min || item.cost > spawnRange.max) return false;
+    if (avoidsGardenDrives && item.edge.isGardenDrive) return false;
     const node = item.edge.nodes[item.segmentIndex];
     return Math.hypot(node.x - car.x, node.z - car.z) >= spawnRange.minDistanceFromCar;
   });
@@ -118,7 +121,7 @@ function hideVehicle(vehicle) {
 }
 
 function respawnVehicle(vehicle) {
-  const item = pickSpawnSegment(VEHICLE_SPAWN_COST_RANGE);
+  const item = pickSpawnSegment(VEHICLE_SPAWN_COST_RANGE, { avoidsGardenDrives: true });
   if (!item) {
     hideVehicle(vehicle);
     return;
@@ -135,6 +138,12 @@ function vehicleLaneOffset(vehicle, info) {
   return laneOffsetFor(info, vehicle.laneLat);
 }
 
+function slowForSharpBendAhead(vehicle) {
+  if (vehicle.mode !== "edge") return;
+  const bendAhead = findSharpBendAhead(vehicle.edge, vehicle.edgePosition, vehicle.travelDirection);
+  vehicle.speed = Math.min(vehicle.speed, speedCapApproachingBend(bendAhead, TRAFFIC_BEND_DECELERATION));
+}
+
 function slowBehindConvoyLeader(vehicle, traffic) {
   if (vehicle.mode !== "edge") return;
   for (const other of traffic) {
@@ -149,7 +158,7 @@ function slowBehindConvoyLeader(vehicle, traffic) {
 function beginVehicleCrossing(vehicle) {
   const isAtEdgeEnd = vehicle.edgePosition >= vehicle.edge.segmentCount;
   const junction = isAtEdgeEnd ? vehicle.edge.jb : vehicle.edge.ja;
-  const exitArms = junction.arms.filter(arm => arm.edge && arm.edge !== vehicle.edge &&
+  const exitArms = junction.arms.filter(arm => arm.edge && arm.edge !== vehicle.edge && !arm.edge.isGardenDrive &&
     isSegmentBuilt(arm.edge, arm.end === "a" ? 0 : arm.edge.segmentCount - 1));
   if (!exitArms.length) {
     respawnVehicle(vehicle);

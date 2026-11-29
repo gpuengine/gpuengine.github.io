@@ -168,6 +168,7 @@ const SURFACE_LABELS = {
 };
 
 const WATER_ZONE_SUFFIXES = [" • CONSERVATORY LAKE", " • CASCADE WATER PLAZA", " • YACHT MARINA"];
+const GARDEN_DRIVE_ZONE_SUFFIX = " • GARDEN DRIVE";
 const FIELD_ZONE_SUFFIXES = [" • WILDFLOWER MEADOW", " • GOLDEN WHEAT FIELDS", " • OPEN PASTURE"];
 const PARK_ZONE_SUFFIXES = [" • CHERRY BLOSSOM PARK", " • BETHESDA FOUNTAIN PARK", " • BOTANICAL GARDENS"];
 
@@ -266,6 +267,7 @@ function describeZoneSuffix(blockInfo) {
   if (blockInfo.leftIsValley || blockInfo.rightIsValley) {
     return WATER_ZONE_SUFFIXES[blockInfo.waterStyle] || " • WATERFRONT";
   }
+  if (blockInfo.isGardenDrive) return GARDEN_DRIVE_ZONE_SUFFIX;
   if (blockInfo.leftIsPark || blockInfo.rightIsPark) {
     return PARK_ZONE_SUFFIXES[blockInfo.parkTheme] || " • CENTRAL PARK";
   }
@@ -280,7 +282,7 @@ function updateLocationLabels({ blockInfo, isOnJunction, streetName }) {
   if (hudElements.streetLabel) {
     hudElements.streetLabel.textContent = isOnJunction
       ? "ON THE CROSSROAD • DRIVE INTO ANY STREET"
-      : `${streetName} • ${blockInfo.district.name} • BLOCK ${blockInfo.blockNumber + 1}`;
+      : `${streetName} • ${blockInfo.architecture.name} • BLOCK ${blockInfo.blockNumber + 1}`;
   }
   if (hudElements.intersectionGuide) {
     const intentWord = state.turnIntent < 0 ? "LEFT" : (state.turnIntent > 0 ? "RIGHT" : "STRAIGHT");

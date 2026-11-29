@@ -72,11 +72,11 @@ fn rotateAroundY(v : vec3<f32>, yaw : f32) -> vec3<f32> {
 }
 
 fn barkMossCoverage(worldPos : vec3<f32>, heightAboveGround : f32, normal : vec3<f32>, toSun : vec3<f32>) -> f32 {
-  let nearGround = 1.0 - smoothstep(0.05, BARK_MOSS_REACH_METERS, heightAboveGround);
+  let nearGround = smoothstep(BARK_MOSS_REACH_METERS, 0.05, heightAboveGround);
   let patches = valueNoise(worldPos.xz * BARK_MOSS_PATCHES_PER_METER + vec2<f32>(worldPos.y * 1.7, 5.3));
   let shadedSide = 0.75 - 0.35 * dot(normalize(vec3<f32>(normal.x, 0.0, normal.z) + vec3<f32>(0.0001, 0.0, 0.0)), normalize(vec3<f32>(toSun.x, 0.0, toSun.z) + vec3<f32>(0.0001, 0.0, 0.0)));
   let rootTop = max(normal.y, 0.0) * 0.2;
-  return clamp(nearGround * (patches * 0.75 - 0.05) * shadedSide + rootTop * nearGround * patches, 0.0, 1.0);
+  return saturate(nearGround * (patches * 0.75 - 0.05) * shadedSide + rootTop * nearGround * patches);
 }
 
 struct PlacedTreeVertex {
@@ -109,7 +109,7 @@ fn placeTreeVertex(in : TreeVertexIn, facingRight : vec3<f32>, facingUp : vec3<f
   }
   local = rotateAroundY(local, yaw);
   let totalHeight = clearance + crownHeight;
-  let heightFraction = clamp(height / totalHeight, 0.0, 1.0);
+  let heightFraction = saturate(height / totalHeight);
   let leanWeight = smoothstep(0.0, clearance + crownHeight * 0.3, height);
   local.x += lean.x * leanWeight;
   local.z += lean.y * leanWeight;
@@ -153,7 +153,7 @@ fn vs_tree_shadow(in : TreeVertexIn) -> TreeShadowVertexOut {
   let sunBasis = sunFacingBasis();
   let placed = placeTreeVertex(in, sunBasis[0], sunBasis[1]);
   var out : TreeShadowVertexOut;
-  out.clipPos = u.lightViewProj * vec4<f32>(placed.world, 1.0);
+  out.clipPos = sunShadowClipPosition(placed.world);
   out.atlasUV = in.atlasUV;
   out.kind = in.normalAndKind.w;
   return out;
@@ -177,7 +177,7 @@ fn vs_tree(in : TreeVertexIn) -> TreeVertexOut {
   let world = placed.world;
 
   var out : TreeVertexOut;
-  out.clipPos = u.viewProj * vec4<f32>(world, 1.0);
+  out.clipPos = cameraClipPosition(world);
   out.worldPos = world;
   out.normal = placed.normal;
   out.leafColor = in.leafColorAndOcclusion.rgb;
@@ -219,7 +219,7 @@ fn fs_tree(in : TreeVertexOut) -> @location(0) vec4<f32> {
   let sunIntensity = u.sunDirAndIntensity.w;
   let sunColor = u.sunColorAndNight.rgb;
   let nightFactor = u.sunColorAndNight.w;
-  let weatherWetness = clamp(u.skyTopColor.w, 0.0, 1.0);
+  let weatherWetness = saturate(u.skyTopColor.w);
   let ambient = ambientLight(N);
   let sunVisibility = sunShadowVisibility(in.worldPos + L * select(0.0, FOLIAGE_SHADOW_LIGHTWARD_OFFSET_METERS, kind < 0.75), N);
   let leafSunVisibility = mix(FOLIAGE_MIN_SUN_VISIBILITY, 1.0, sunVisibility);
@@ -235,7 +235,7 @@ fn fs_tree(in : TreeVertexOut) -> @location(0) vec4<f32> {
     let barkColor = in.leafColor * barkDetail.albedoRatio * tint * mottling * (1.0 - weatherWetness * BARK_WET_DARKENING);
     let mossProjection = scaleProjection(barkProjection, BARK_TILE_HEIGHT_METERS / MOSS_TILE_METERS);
     let mossed = growMoss(barkColor, barkNormal, barkMossCoverage(in.worldPos, in.heightAboveGround, N, L), mossProjection);
-    let soilContact = 1.0 - smoothstep(0.0, BARK_SOIL_CONTACT_METERS, in.heightAboveGround);
+    let soilContact = smoothstep(BARK_SOIL_CONTACT_METERS, 0.0, in.heightAboveGround);
     albedo = mix(mossed.color, mossed.color * vec3<f32>(0.70, 0.62, 0.54), soilContact * 0.45);
     let groundOcclusion = 0.72 + 0.28 * smoothstep(-0.05, 0.6, in.heightAboveGround);
     let creviceShadow = 1.0 - barkDetail.crevice * BARK_CREVICE_SHADOW * (1.0 - mossed.amount);
@@ -249,18 +249,21 @@ fn fs_tree(in : TreeVertexOut) -> @location(0) vec4<f32> {
       bloomMix = texel.g;
     }
     albedo = mix(in.leafColor, in.bloomColor, bloomMix) * shade * tint;
-    let wrapped = clamp(dot(N, L) * 0.6 + 0.4, 0.0, 1.0);
-    let backlight = pow(clamp(dot(-V, L), 0.0, 1.0), 4.0) * (1.0 - bloomMix * 0.5);
+    let wrapped = saturate(dot(N, L) * 0.6 + 0.4);
+    let backlight = pow(saturate(dot(-V, L)), 4.0) * (1.0 - bloomMix * 0.5);
     let translucency = sunColor * vec3<f32>(1.0, 1.04, 0.72) * backlight * 0.55 * (1.3 - occlusion * 0.6);
     let sheen = pow(max(dot(N, H), 0.0), 20.0) * (0.05 + weatherWetness * 0.12);
     litColor = albedo * (ambient * occlusion * 1.1 + (sunColor * wrapped * wrapped * sunIntensity * 0.9 + translucency * sunIntensity) * leafSunVisibility) + sunColor * sheen * sunIntensity * leafSunVisibility;
   }
 
-  let streetLampActive = clamp(nightFactor * 1.15 + weatherWetness * 0.35, 0.0, 1.0);
+  let streetLampActive = saturate(nightFactor * 1.15 + weatherWetness * 0.35);
   let heightAboveStreet = max(in.worldPos.y - u.carPosAndHeading.y, 0.0);
-  if (streetLampActive > 0.05 && heightAboveStreet < 12.0) {
-    let lampPool = streetLampPoolStrength(in.worldPos.xz);
-    litColor += albedo * vec3<f32>(1.0, 0.80, 0.46) * exp(-heightAboveStreet * 0.16) * (0.5 + 0.5 * lampPool) * streetLampActive * 0.85;
+  if (streetLampActive > 0.05 && heightAboveStreet < LAMP_REACH_HEIGHT_METERS) {
+    litColor += albedo * WARM_LAMP_COLOR * exp(-heightAboveStreet * LAMP_HEIGHT_FALLOFF_PER_METER) * streetLampPoolStrength(in.worldPos.xz) * streetLampActive;
+  }
+  let headlightActive = headlightActivity(nightFactor, weatherWetness);
+  if (headlightActive > 0.01) {
+    litColor += albedo * HEADLIGHT_COLOR * playerHeadlightLight(in.worldPos, N) * headlightActive;
   }
 
   return vec4<f32>(max(litColor, vec3<f32>(0.0)), 1.0);
@@ -452,7 +455,7 @@ function chooseTreeLod(values, view) {
   const distance = Math.hypot(toTreeX, toTreeY, toTreeZ);
   const lateralDistance = Math.sqrt(Math.max(0, distance * distance - forwardDistance * forwardDistance));
   if (lateralDistance > Math.max(forwardDistance, 0) * view.tanHalfDiagonal + crownReach) return -1;
-  const distanceLod = chooseDistanceLod(distance);
+  const distanceLod = chooseDistanceLod(distance / view.lodDistanceScale);
   const isSweepingPast = view.carSpeed * lateralDistance / Math.max(distance * distance, 1) > TREE_SMEAR_ANGULAR_SPEED_RADIANS_PER_SECOND;
   return isSweepingPast ? Math.min(distanceLod + 1, TREE_LOD_COUNT - 1) : distanceLod;
 }

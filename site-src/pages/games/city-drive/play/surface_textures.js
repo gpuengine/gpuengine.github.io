@@ -3,10 +3,8 @@
 
 const SURFACE_TEXTURE_SIZE = 1024;
 const SURFACE_TEXTURE_FORMAT = "rgba8unorm";
-const SURFACE_DETAIL_LAYER = Object.freeze({ asphalt: 0, paving: 1, ground: 2, bark: 3, setts: 4, herringbone: 5, moss: 6 });
+const SURFACE_DETAIL_LAYER = Object.freeze({ asphalt: 0, paving: 1, ground: 2, bark: 3, moss: 4 });
 const PAVING_TILE_METERS = 7.2727;
-const SETT_TILE_METERS = 4.0;
-const HERRINGBONE_TILE_METERS = 3.84;
 const MOSS_TILE_METERS = 0.6;
 const SURFACE_DETAIL_LAYER_COUNT = Object.keys(SURFACE_DETAIL_LAYER).length;
 const SURFACE_GENERATION_UNIFORM_BYTES = 16;
@@ -32,29 +30,16 @@ const SURFACE_GENERATION_WGSL = SURFACE_FULLSCREEN_WGSL + `
 const LAYER_ASPHALT : i32 = ${SURFACE_DETAIL_LAYER.asphalt};
 const LAYER_PAVING : i32 = ${SURFACE_DETAIL_LAYER.paving};
 const LAYER_GROUND : i32 = ${SURFACE_DETAIL_LAYER.ground};
-const LAYER_SETTS : i32 = ${SURFACE_DETAIL_LAYER.setts};
-const LAYER_HERRINGBONE : i32 = ${SURFACE_DETAIL_LAYER.herringbone};
 const LAYER_MOSS : i32 = ${SURFACE_DETAIL_LAYER.moss};
 
-const PAVING_SLABS_PER_TILE = 4.0;
-const PAVING_TILE_METERS = ${PAVING_TILE_METERS};
-const PAVING_SLAB_METERS = PAVING_TILE_METERS / PAVING_SLABS_PER_TILE;
 const MOSS_TILE_METERS = ${MOSS_TILE_METERS};
 const MOSS_CUSHIONS_PER_METER = 26.0;
 const MOSS_ROSETTES_PER_METER = 240.0;
 const MOSS_FIBERS_PER_METER = 900.0;
 const MOSS_DRYNESS_PER_METER = 4.0;
-const MOSS_FRINGE_PER_METER = 140.0;
 const MOSS_LEAFLETS_PER_ROSETTE = 5.0;
 const MOSS_CUSHION_WARP = 1.1;
 const TEXELS_PER_SPRIG_MINIMUM = 2.2;
-const SETT_ROWS_PER_TILE = 28.0;
-const SETTS_PER_ROW = 18.0;
-const SETT_TILE_METERS = ${SETT_TILE_METERS};
-const HERRINGBONE_CELLS_PER_TILE = 32;
-const HERRINGBONE_TILE_METERS = ${HERRINGBONE_TILE_METERS};
-const HERRINGBONE_BRICK_LENGTH_CELLS = 2.0;
-const HERRINGBONE_DIAGONAL_PERIOD = 4;
 const BARK_PLATE_PERIOD = vec2<i32>(8, 12);
 const BARK_CRACK_PERIOD = vec2<i32>(20, 28);
 const BARK_PLATE_STRETCH = vec2<f32>(1.0, 0.4);
@@ -68,19 +53,7 @@ struct SurfaceSample {
   crevice : f32,
 };
 
-struct PaverCell {
-  brickId : f32,
-  edgeMeters : f32,
-  centerOffset : vec2<f32>,
-};
-
 struct MossSample {
-  albedo : vec3<f32>,
-  height : f32,
-};
-
-struct MossCover {
-  amount : f32,
   albedo : vec3<f32>,
   height : f32,
 };
@@ -206,13 +179,13 @@ fn mossDetail(uv : vec2<f32>, tileMeters : f32, seed : u32) -> MossSample {
   let fibers = tiledNoise(uv, cellsPerTile(MOSS_FIBERS_PER_METER, tileMeters), seed + 11u);
   let dryness = smoothstep(0.58, 0.82, tiledFbm(uv, cellsPerTile(MOSS_DRYNESS_PER_METER, tileMeters), 4, seed + 17u));
 
-  let cushionDome = 1.0 - smoothstep(0.1, 0.95, cushion.distance);
+  let cushionDome = smoothstep(0.95, 0.1, cushion.distance);
   let cushionGap = 0.35 + 0.65 * smoothstep(0.0, 0.14, cushion.edgeDistance);
   let leafletAngle = atan2(rosette.offset.y, rosette.offset.x) + rosette.cellId * 6.2831853;
   let leafletReach = 0.40 + 0.16 * cos(leafletAngle * MOSS_LEAFLETS_PER_ROSETTE);
-  let leaflet = 1.0 - smoothstep(leafletReach, leafletReach + 0.14, rosette.distance);
+  let leaflet = smoothstep(leafletReach + 0.14, leafletReach, rosette.distance);
   let leafletTip = leaflet * smoothstep(0.05, 0.3, rosette.distance);
-  let rosetteHeart = 1.0 - smoothstep(0.0, 0.12, rosette.distance);
+  let rosetteHeart = smoothstep(0.12, 0.0, rosette.distance);
 
   let crevice = vec3<f32>(0.06, 0.11, 0.04);
   let cushionTone = mix(vec3<f32>(0.14, 0.27, 0.07), vec3<f32>(0.25, 0.39, 0.10), cushion.cellId);
@@ -227,28 +200,7 @@ fn mossDetail(uv : vec2<f32>, tileMeters : f32, seed : u32) -> MossSample {
   albedo = mix(albedo, driedStrands, dryness * canopy * 0.6);
 
   let height = cushionDome * cushionGap * 0.55 + leaflet * 0.3 + fibers * 0.08 + leafletTip * 0.07;
-  return MossSample(albedo, clamp(height, 0.0, 1.0));
-}
-
-fn jointMoss(uv : vec2<f32>, metersFromJoint : f32, tileMeters : f32, seed : u32) -> MossCover {
-  let colonies = smoothstep(0.5, 0.78, tiledFbm(uv, cellsPerTile(1.6, tileMeters), 4, seed));
-  let reachMeters = 0.003 + colonies * 0.026;
-  let fringe = tiledFbm(uv, cellsPerTile(MOSS_FRINGE_PER_METER, tileMeters), 3, seed + 3u) - 0.5;
-  let raggedDistance = metersFromJoint + fringe * reachMeters * 0.9;
-  let amount = colonies * (1.0 - smoothstep(reachMeters * 0.35, reachMeters, raggedDistance));
-  let moss = mossDetail(uv, tileMeters, seed + 29u);
-  let edgeThinning = smoothstep(0.0, 0.5, amount) * (0.55 + moss.height * 0.6);
-  return MossCover(clamp(edgeThinning, 0.0, 1.0), moss.albedo, moss.height);
-}
-
-fn coverWithMoss(surface : SurfaceSample, moss : MossCover) -> SurfaceSample {
-  let cushionHeight = 0.5 + moss.height * 0.4;
-  return SurfaceSample(
-    mix(surface.albedo, moss.albedo, moss.amount),
-    mix(surface.height, max(surface.height, cushionHeight), moss.amount),
-    mix(surface.gloss, 0.04, moss.amount),
-    surface.crevice * (1.0 - moss.amount * 0.8)
-  );
+  return MossSample(albedo, saturate(height));
 }
 
 fn mossSurface(uv : vec2<f32>) -> SurfaceSample {
@@ -271,127 +223,30 @@ fn asphaltSurface(uv : vec2<f32>) -> SurfaceSample {
   let stoneHue = mix(vec3<f32>(1.0, 0.97, 0.93), vec3<f32>(0.93, 0.96, 1.0), fract(coarseStones.cellId * 7.3));
   let stoneColor = stoneHue * (0.27 + fract(coarseStones.cellId * 3.1 + fineStones.cellId) * 0.14);
   let binderColor = vec3<f32>(0.18 + binderGrain * 0.06 + oxidation * 0.05);
-  let albedo = mix(binderColor, stoneColor, clamp(exposedStone, 0.0, 1.0));
+  let albedo = mix(binderColor, stoneColor, saturate(exposedStone));
 
   let crackField = max(thinLine(tiledFbm(uv, vec2<i32>(5), 5, 67u), 0.010), thinLine(tiledFbm(uv, vec2<i32>(9), 5, 71u), 0.007) * 0.7);
   let surfaceHeight = binderGrain * 0.25 + coarseStoneMask * 0.55 + fineStoneMask * 0.30;
-  return SurfaceSample(albedo, surfaceHeight, mix(0.40, 0.14, clamp(exposedStone, 0.0, 1.0)), crackField);
+  return SurfaceSample(albedo, surfaceHeight, mix(0.40, 0.14, saturate(exposedStone)), crackField);
 }
 
 fn pavingSurface(uv : vec2<f32>) -> SurfaceSample {
-  let slabCoord = uv * PAVING_SLABS_PER_TILE;
-  let slabCell = vec2<i32>(floor(slabCoord));
-  let slabLocal = fract(slabCoord);
-  let slabPeriod = vec2<i32>(i32(PAVING_SLABS_PER_TILE));
-  let slabId = hashCell(wrapCell(slabCell, slabPeriod), 101u);
-  let slabTiltAngle = hashCell(wrapCell(slabCell, slabPeriod), 103u) * 6.2832;
-
-  let edgeDistance = min(min(slabLocal.x, 1.0 - slabLocal.x), min(slabLocal.y, 1.0 - slabLocal.y)) * PAVING_SLAB_METERS;
-  let cornerDistance = length(min(slabLocal, 1.0 - slabLocal)) * PAVING_SLAB_METERS;
-  let jointMask = 1.0 - smoothstep(0.003, 0.007, edgeDistance);
-  let bevel = smoothstep(0.004, 0.022, edgeDistance);
-  let cornerChip = (1.0 - smoothstep(0.02, 0.05 + slabId * 0.04, cornerDistance)) * step(0.7, fract(slabId * 5.7));
-
-  let concreteGrain = tiledFbm(uv, vec2<i32>(96), 4, 113u);
+  let cementCloud = tiledFbm(uv, vec2<i32>(24), 5, 113u);
+  let dampBlotches = smoothstep(0.38, 0.70, tiledFbm(uv, vec2<i32>(10), 4, 131u));
+  let tintDrift = tiledFbm(uv, vec2<i32>(6), 3, 137u) - 0.5;
   let aggregate = tiledCells(uv, vec2<i32>(420), 127u);
   let speckle = smoothstep(0.30, 0.15, aggregate.nearest) * (aggregate.cellId - 0.5);
-  let staining = tiledFbm(uv, vec2<i32>(3), 4, 131u);
-  let slabCrack = thinLine(tiledFbm(uv, vec2<i32>(12), 4, 137u), 0.008) * step(0.82, slabId) * bevel;
+  let roughGrain = tiledFbm(uv, vec2<i32>(240), 3, 157u);
+  let pitCells = tiledCells(uv, vec2<i32>(180), 163u);
+  let pits = smoothstep(0.22, 0.08, pitCells.nearest) * step(0.9, pitCells.cellId);
 
-  let slabHue = stoneHueVariation(slabId);
-  var albedo = vec3<f32>(0.52) * slabHue * (0.92 + slabId * 0.14) * (0.92 + concreteGrain * 0.16) * (0.90 + staining * 0.16) + vec3<f32>(speckle * 0.18);
-  albedo = mix(albedo, vec3<f32>(0.20, 0.19, 0.18), max(jointMask, cornerChip * 0.6));
-  albedo *= 1.0 - slabCrack * 0.5;
+  let tint = vec3<f32>(1.0 + tintDrift * 0.06, 1.0, 1.0 - tintDrift * 0.08);
+  var albedo = vec3<f32>(0.52) * tint * (0.86 + cementCloud * 0.16 + roughGrain * 0.08) * (1.0 - dampBlotches * 0.09);
+  albedo += vec3<f32>(speckle * 0.16);
+  albedo *= 1.0 - pits * 0.16;
 
-  let tilt = dot(slabLocal - 0.5, vec2<f32>(cos(slabTiltAngle), sin(slabTiltAngle))) * 0.06;
-  let surfaceHeight = bevel * (0.62 + tilt + concreteGrain * 0.08 + speckle * 0.05) - slabCrack * 0.25 - cornerChip * 0.2;
-  let stone = SurfaceSample(albedo, clamp(surfaceHeight, 0.0, 1.0), 0.22 + concreteGrain * 0.1, max(jointMask, slabCrack));
-  return coverWithMoss(stone, jointMoss(uv, edgeDistance, PAVING_TILE_METERS, 149u));
-}
-
-fn stoneHueVariation(stoneId : f32) -> vec3<f32> {
-  let warmGrey = vec3<f32>(1.02, 1.0, 0.97);
-  let coolGrey = vec3<f32>(0.97, 0.99, 1.02);
-  let rosyGranite = vec3<f32>(1.04, 0.98, 0.96);
-  let hueChoice = fract(stoneId * 7.31);
-  return select(mix(warmGrey, coolGrey, hueChoice / 0.9), rosyGranite, hueChoice > 0.9);
-}
-
-fn settCell(uv : vec2<f32>) -> PaverCell {
-  let rowCoord = uv.y * SETT_ROWS_PER_TILE;
-  let row = i32(floor(rowCoord));
-  let rowPeriod = vec2<i32>(1, i32(SETT_ROWS_PER_TILE));
-  let rowShift = hashCell(wrapCell(vec2<i32>(0, row), rowPeriod), 401u);
-  let columnCoord = uv.x * SETTS_PER_ROW + rowShift;
-  let column = i32(floor(columnCoord));
-  let settPeriod = vec2<i32>(i32(SETTS_PER_ROW), i32(SETT_ROWS_PER_TILE));
-  let local = vec2<f32>(fract(columnCoord), fract(rowCoord));
-  let settMeters = vec2<f32>(SETT_TILE_METERS / SETTS_PER_ROW, SETT_TILE_METERS / SETT_ROWS_PER_TILE);
-  let edgeMeters = min(min(local.x, 1.0 - local.x) * settMeters.x, min(local.y, 1.0 - local.y) * settMeters.y);
-  return PaverCell(hashCell(wrapCell(vec2<i32>(column, row), settPeriod), 409u), edgeMeters, local - 0.5);
-}
-
-fn settsSurface(uv : vec2<f32>) -> SurfaceSample {
-  let sett = settCell(uv);
-  let jointMask = 1.0 - smoothstep(0.005, 0.011, sett.edgeMeters);
-  let roundedShoulder = smoothstep(0.004, 0.04, sett.edgeMeters);
-  let crown = 1.0 - dot(sett.centerOffset, sett.centerOffset) * (0.9 + sett.brickId * 0.6);
-  let sunkenSett = step(0.9, fract(sett.brickId * 13.7)) * 0.18;
-
-  let graniteGrain = tiledCells(uv, vec2<i32>(380), 421u);
-  let crystals = smoothstep(0.32, 0.12, graniteGrain.nearest) * (graniteGrain.cellId - 0.45);
-  let mottling = tiledFbm(uv, vec2<i32>(40), 4, 431u);
-  let jointGrit = tiledNoise(uv, vec2<i32>(512), 433u);
-
-  let topPolish = roundedShoulder * smoothstep(0.2, 0.9, crown);
-  var albedo = vec3<f32>(0.46) * stoneHueVariation(sett.brickId) * (0.78 + sett.brickId * 0.36) * (0.9 + mottling * 0.2) + vec3<f32>(crystals * 0.22);
-  albedo *= 0.92 + topPolish * 0.1;
-  albedo = mix(albedo, vec3<f32>(0.17, 0.16, 0.14) * (0.8 + jointGrit * 0.4), jointMask);
-
-  let surfaceHeight = roundedShoulder * (0.5 + crown * 0.35 + mottling * 0.06 - sunkenSett) + crystals * 0.03;
-  let stone = SurfaceSample(albedo, clamp(surfaceHeight, 0.0, 1.0), 0.16 + topPolish * 0.3, jointMask);
-  return coverWithMoss(stone, jointMoss(uv, sett.edgeMeters, SETT_TILE_METERS, 439u));
-}
-
-fn herringboneCell(uv : vec2<f32>) -> PaverCell {
-  let cellCoord = uv * f32(HERRINGBONE_CELLS_PER_TILE);
-  let cell = vec2<i32>(floor(cellCoord));
-  let local = fract(cellCoord);
-  let diagonalPhase = ((cell.x - cell.y) % HERRINGBONE_DIAGONAL_PERIOD + HERRINGBONE_DIAGONAL_PERIOD) % HERRINGBONE_DIAGONAL_PERIOD;
-  let isHorizontalBrick = diagonalPhase <= 1;
-  let isSecondHalf = diagonalPhase == 1 || diagonalPhase == 2;
-  let halfOffset = select(0.0, 1.0, isSecondHalf);
-  let originShift = select(vec2<i32>(0, select(0, 1, isSecondHalf)), vec2<i32>(select(0, 1, isSecondHalf), 0), isHorizontalBrick);
-  let brickOrigin = wrapCell(cell - originShift, vec2<i32>(HERRINGBONE_CELLS_PER_TILE));
-  let along = select(local.y, local.x, isHorizontalBrick) + halfOffset;
-  let across = select(local.x, local.y, isHorizontalBrick);
-  let cellMeters = HERRINGBONE_TILE_METERS / f32(HERRINGBONE_CELLS_PER_TILE);
-  let edgeMeters = min(min(along, HERRINGBONE_BRICK_LENGTH_CELLS - along), min(across, 1.0 - across)) * cellMeters;
-  let brickId = hashCell(brickOrigin, select(503u, 509u, isHorizontalBrick));
-  let centerOffset = vec2<f32>(along / HERRINGBONE_BRICK_LENGTH_CELLS - 0.5, across - 0.5);
-  return PaverCell(brickId, edgeMeters, centerOffset);
-}
-
-fn herringboneSurface(uv : vec2<f32>) -> SurfaceSample {
-  let paver = herringboneCell(uv);
-  let jointMask = 1.0 - smoothstep(0.003, 0.007, paver.edgeMeters);
-  let chamfer = smoothstep(0.003, 0.012, paver.edgeMeters);
-  let cornerDistance = length(abs(paver.centerOffset) - vec2<f32>(0.5)) * 0.12;
-  let cornerChip = (1.0 - smoothstep(0.004, 0.018, cornerDistance)) * step(0.75, fract(paver.brickId * 9.3));
-
-  let clayGrain = tiledFbm(uv, vec2<i32>(128), 4, 521u);
-  let firingFlash = smoothstep(0.35, 0.0, abs(paver.centerOffset.x + (paver.brickId - 0.5) * 0.6)) * step(0.7, fract(paver.brickId * 4.1));
-  let jointSand = tiledNoise(uv, vec2<i32>(512), 529u);
-
-  let paverTone = mix(vec3<f32>(1.03, 0.99, 0.96), vec3<f32>(0.95, 0.97, 1.0), fract(paver.brickId * 5.9));
-  var albedo = vec3<f32>(0.5) * paverTone * (0.80 + paver.brickId * 0.34) * (0.92 + clayGrain * 0.16);
-  albedo *= 1.0 - firingFlash * 0.18;
-  albedo = mix(albedo, vec3<f32>(0.30, 0.28, 0.24) * (0.85 + jointSand * 0.3), max(jointMask, cornerChip * 0.5));
-
-  let tilt = (paver.brickId - 0.5) * paver.centerOffset.x * 0.08;
-  let surfaceHeight = chamfer * (0.6 + tilt + clayGrain * 0.08) - cornerChip * 0.2;
-  let paverSurface = SurfaceSample(albedo, clamp(surfaceHeight, 0.0, 1.0), 0.2 + clayGrain * 0.08, jointMask);
-  return coverWithMoss(paverSurface, jointMoss(uv, paver.edgeMeters, HERRINGBONE_TILE_METERS, 541u));
+  let surfaceHeight = 0.55 + cementCloud * 0.12 + roughGrain * 0.12 + speckle * 0.06 - pits * 0.2;
+  return SurfaceSample(albedo, saturate(surfaceHeight), 0.08 + cementCloud * 0.06, pits * 0.3);
 }
 
 fn groundSurface(uv : vec2<f32>) -> SurfaceSample {
@@ -443,7 +298,7 @@ fn barkSurface(uv : vec2<f32>) -> SurfaceSample {
   let plateDome = smoothstep(0.0, 0.45, plate.edgeDistance);
 
   let crackPlate = barkPlateAt(warpedUv + fineWarp * 0.02, BARK_CRACK_PERIOD, 313u);
-  let crack = (1.0 - smoothstep(0.0, 0.035, crackPlate.edgeDistance)) * step(0.35, crackPlate.plateId) * plateTop;
+  let crack = smoothstep(0.035, 0.0, crackPlate.edgeDistance) * step(0.35, crackPlate.plateId) * plateTop;
 
   let grain = tiledFbm(warpedUv, vec2<i32>(40, 24), 4, 311u);
   let fibers = tiledFbm(warpedUv, vec2<i32>(64, 10), 3, 317u);
@@ -465,8 +320,8 @@ fn barkSurface(uv : vec2<f32>) -> SurfaceSample {
   albedo = mix(albedo, lichenColor, lichen * 0.55);
 
   let surfaceHeight = plateTop * 0.55 + plateDome * 0.18 + grain * 0.12 + fibers * 0.05 - crack * 0.14 - flake * 0.06 + lichen * 0.04;
-  let crevice = clamp(1.0 - plateTop + crack * 0.5, 0.0, 1.0);
-  return SurfaceSample(albedo, clamp(surfaceHeight, 0.0, 1.0), 0.05 + lichen * 0.03, crevice);
+  let crevice = saturate(1.0 - plateTop + crack * 0.5);
+  return SurfaceSample(albedo, saturate(surfaceHeight), 0.05 + lichen * 0.03, crevice);
 }
 
 fn surfaceForLayer(layer : i32, uv : vec2<f32>) -> SurfaceSample {
@@ -478,12 +333,6 @@ fn surfaceForLayer(layer : i32, uv : vec2<f32>) -> SurfaceSample {
   }
   if (layer == LAYER_GROUND) {
     return groundSurface(uv);
-  }
-  if (layer == LAYER_SETTS) {
-    return settsSurface(uv);
-  }
-  if (layer == LAYER_HERRINGBONE) {
-    return herringboneSurface(uv);
   }
   if (layer == LAYER_MOSS) {
     return mossSurface(uv);
@@ -500,12 +349,6 @@ fn reliefStrengthForLayer(layer : i32) -> f32 {
   }
   if (layer == LAYER_GROUND) {
     return 3.0;
-  }
-  if (layer == LAYER_SETTS) {
-    return 3.0;
-  }
-  if (layer == LAYER_HERRINGBONE) {
-    return 2.0;
   }
   if (layer == LAYER_MOSS) {
     return 6.0;
@@ -525,7 +368,7 @@ fn fs_generate(@builtin(position) position : vec4<f32>) -> SurfaceTexels {
   let normal = normalize(vec3<f32>((surface.height - heightAlongU) * strength, (surface.height - heightAlongV) * strength, 1.0));
   var texels : SurfaceTexels;
   texels.albedoHeight = vec4<f32>(clamp(surface.albedo, vec3<f32>(0.0), vec3<f32>(1.0)), surface.height);
-  texels.relief = vec4<f32>(normal.xy * 0.5 + 0.5, clamp(surface.gloss, 0.0, 1.0), clamp(surface.crevice, 0.0, 1.0));
+  texels.relief = vec4<f32>(normal.xy * 0.5 + 0.5, saturate(surface.gloss), saturate(surface.crevice));
   return texels;
 }
 `;

@@ -65,7 +65,7 @@
   <div class="tool-intro">
     <nav class="tool-breadcrumbs" aria-label="Breadcrumb"><a href="/site/tools/">Tools</a><span class="tool-breadcrumb-separator" aria-hidden="true">›</span></nav>
     <h1 class="tool-title"><span class="tool-icon" aria-hidden="true">{ }</span>JSON Viewer &amp; Editor</h1>
-    <p class="tool-tagline">Paste JSON on the left, then explore, fold and search it on the right. Your data never leaves the browser.</p>
+    <p class="tool-tagline">Paste JSON on the left, then explore, fold and search it on the right, or open the Canvas to see its whole structure. Your data never leaves the browser.</p>
     <button class="tool-about-button" type="button" popovertarget="tool-about">About this tool</button>
   </div>
 
@@ -75,10 +75,11 @@
   <section id="tool-about" class="tool-about" popover aria-labelledby="tool-about-heading">
     <button class="tool-about-close" type="button" popovertarget="tool-about" popovertargetaction="hide" aria-label="Close">×</button>
     <h2 id="tool-about-heading">A JSON viewer that stays fast on large files</h2>
-    <p>This free online JSON viewer and editor checks, formats and explores JSON straight in your browser. Paste JSON into the input on the left, open a <code>.json</code> file, or drop one onto the page. The right side shows the document as a formatted tree you can fold, unfold, search and edit.</p>
+    <p>This free online JSON viewer and editor checks, formats and explores JSON straight in your browser. Paste JSON into the input on the left, open a <code>.json</code> file, or drop one onto the page. The right side shows the document as a formatted tree you can fold, unfold, search and edit, and the <em>Canvas</em> button opens a full-screen map of its whole structure.</p>
 
     <h3>What you can do</h3>
     <ul>
+      <li><strong>See the structure at a glance</strong>: <em>Canvas</em> opens a full-screen map of the whole document with every object and array laid out at once, packed into compact columns and zoomed out so everything fits on one screen. Each object and array is a name with its keys listed below it, and a coloured guide line runs down the side of everything it holds (dashed for arrays), so you can see what sits inside what without boxes. Click any name to zoom in to a readable size with that part of the structure in view, and its full path appears at the bottom of the canvas, ready to copy; <em>Show all</em> zooms back out to the whole map. Each array is shown as one item that combines every key found across all of its items, with sample values taken from your data, so you see the complete shape even when items differ. Keys missing from some items are marked with <code>?</code>, keys holding more than one type list them, and objects with many keys spread them over several columns. You can also zoom anywhere with <kbd>Ctrl</kbd> or <kbd>⌘</kbd> and the scroll wheel, a trackpad pinch, the <kbd>+</kbd> and <kbd>−</kbd> keys or the zoom buttons, and drag or scroll to move around; zooming never rearranges the map.</li>
       <li><strong>Validate JSON</strong>: syntax errors are reported with the exact line and column, and <em>Go to error</em> jumps the cursor there.</li>
       <li><strong>Format and minify</strong>: pretty-print with two-space indentation, or strip all whitespace. Numbers and strings are kept exactly as written, so large integers do not lose precision.</li>
       <li><strong>Collapse and expand nodes</strong>: fold any object or array, or use <em>Expand all</em> and <em>Collapse all</em>. Collapsed nodes show how many keys or items they hold.</li>
@@ -99,6 +100,9 @@
       <thead><tr><th>Key</th><th>Action</th></tr></thead>
       <tbody>
         <tr><td><kbd>Ctrl</kbd>/<kbd>⌘</kbd> + <kbd>F</kbd></td><td>Search the tree</td></tr>
+        <tr><td><kbd>Enter</kbd> on a canvas name</td><td>Zoom to it</td></tr>
+        <tr><td><kbd>+</kbd> / <kbd>−</kbd> / <kbd>0</kbd> on the canvas</td><td>Zoom in / zoom out / show everything</td></tr>
+        <tr><td><kbd>Esc</kbd> on the canvas</td><td>Close the canvas</td></tr>
         <tr><td><kbd>Enter</kbd> / <kbd>Shift</kbd> + <kbd>Enter</kbd></td><td>Next / previous match</td></tr>
         <tr><td><kbd>↑</kbd> <kbd>↓</kbd></td><td>Move the selection in the tree</td></tr>
         <tr><td><kbd>→</kbd> / <kbd>←</kbd></td><td>Expand / collapse the selected node</td></tr>

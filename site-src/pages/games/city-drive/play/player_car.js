@@ -19,8 +19,7 @@ const PLAYER_CAR_FINISH = Object.freeze({
   rim: [0.10, 0.10, 0.11],
   tire: [0.055, 0.055, 0.06],
   caliper: [0.85, 0.08, 0.05],
-  headlight: [0.88, 0.96, 1.0],
-  shadow: [0.02, 0.02, 0.03]
+  headlight: [0.88, 0.96, 1.0]
 });
 
 const PLAYER_BODY_SECTIONS = Object.freeze([
@@ -45,18 +44,56 @@ const PLAYER_CABIN_SECTIONS = Object.freeze([
   { z: 1.65, base: 0.50, top: 0.52, baseWidth: 0.82, topWidth: 0.76 }
 ]);
 
-function pushPlayerCar(vertices, offset, car, cameraMode) {
+const PLAYER_TAIL_LIGHT_BASE_COLOR = Object.freeze([1.0, 0.06, 0.08]);
+const PLAYER_TAIL_LIGHT_INTENSITY = Object.freeze({ cruising: 0.95, braking: 1.9 });
+const PLAYER_FRONT_WHEEL_STEER_SHARE = 0.65;
+const PLAYER_WHEEL_PLACEMENTS = Object.freeze([
+  { side: -1, axle: PLAYER_FRONT_AXLE, isFront: true },
+  { side: 1, axle: PLAYER_FRONT_AXLE, isFront: true },
+  { side: -1, axle: PLAYER_REAR_AXLE, isFront: false },
+  { side: 1, axle: PLAYER_REAR_AXLE, isFront: false }
+]);
+const PLAYER_CAR_LOCAL_FRAME = Object.freeze({ toWorld: (localX, localY, localZ) => [localX, localY, localZ], yaw: 0, pitch: 0, roll: 0 });
+const PLAYER_WHEEL_HUB = Object.freeze([0, 0, 0]);
+
+function buildPlayerCarBodyMesh(vertices) {
+  let offset = pushPlayerCarBody(vertices, 0, PLAYER_CAR_LOCAL_FRAME);
+  offset = pushPlayerCarAeroParts(vertices, offset, PLAYER_CAR_LOCAL_FRAME);
+  return pushPlayerCarHeadlights(vertices, offset, PLAYER_CAR_LOCAL_FRAME);
+}
+
+function buildPlayerCarCabinMesh(vertices) {
+  return pushPlayerCarCabin(vertices, 0, PLAYER_CAR_LOCAL_FRAME);
+}
+
+function buildPlayerCarTailLightMesh(vertices) {
+  return pushPlayerCarTailLights(vertices, 0, PLAYER_CAR_LOCAL_FRAME);
+}
+
+function buildPlayerWheelMesh(vertices, side) {
+  return pushPlayerWheel(vertices, 0, side);
+}
+
+function addPlayerCarInstances(batch, car, cameraMode) {
   const isHoodCam = isHoodCamera(cameraMode);
   const body = playerCarFrame(car, isHoodCam);
-  offset = pushPlayerCarShadow(vertices, offset, body);
-  offset = pushPlayerCarBody(vertices, offset, body);
-  if (!isHoodCam) offset = pushPlayerCarCabin(vertices, offset, body);
-  offset = pushPlayerCarAeroParts(vertices, offset, body);
-  offset = pushPlayerCarLights(vertices, offset, body, car.braking);
-  for (const [side, axle, isFront] of [[-1, PLAYER_FRONT_AXLE, true], [1, PLAYER_FRONT_AXLE, true], [-1, PLAYER_REAR_AXLE, false], [1, PLAYER_REAR_AXLE, false]]) {
-    offset = pushPlayerWheel(vertices, offset, body, { side, axle, steer: isFront ? car.steerAngle * 0.65 : 0, spin: car.wheelSpin });
+  const bodyPose = { center: body.center, yaw: body.yaw, pitch: body.pitch, roll: body.roll };
+  addMovingInstance(batch, MOVING_PART.playerBody, bodyPose);
+  if (!isHoodCam) addMovingInstance(batch, MOVING_PART.playerCabin, bodyPose);
+  const tailIntensity = car.braking ? PLAYER_TAIL_LIGHT_INTENSITY.braking : PLAYER_TAIL_LIGHT_INTENSITY.cruising;
+  addMovingInstance(batch, MOVING_PART.playerTailLights, { ...bodyPose, tint: [tailIntensity, tailIntensity, tailIntensity] });
+  for (const { side, axle, isFront } of PLAYER_WHEEL_PLACEMENTS) {
+    addPlayerWheelInstances(batch, body, { side, axle, steer: isFront ? car.steerAngle * PLAYER_FRONT_WHEEL_STEER_SHARE : 0, spin: car.wheelSpin });
   }
-  return offset;
+}
+
+function addPlayerWheelInstances(batch, body, { side, axle, steer, spin }) {
+  const hub = body.toWorld(side * PLAYER_WHEEL_TRACK, PLAYER_WHEEL_RADIUS - PLAYER_CAR_RIDE_HEIGHT, axle);
+  const wheelYaw = body.yaw + steer;
+  const wheelPart = side < 0 ? MOVING_PART.playerWheelLeft : MOVING_PART.playerWheelRight;
+  addMovingInstance(batch, wheelPart, { center: hub, yaw: wheelYaw, pitch: body.pitch + spin, roll: body.roll });
+  const caliperCenter = transformPoint(side * PLAYER_WHEEL_WIDTH * 0.35, 0.12, -0.1, hub[0], hub[1], hub[2], wheelYaw, body.pitch, body.roll);
+  addBoxInstance(batch, { center: caliperCenter, size: [0.06, 0.16, 0.12], yaw: wheelYaw, pitch: body.pitch, roll: body.roll, color: PLAYER_CAR_FINISH.caliper, material: MATERIAL.CAR_PAINT, occlusion: 0.9, variant: 0.5 });
 }
 
 function playerCarFrame(car, isHoodCam) {
@@ -65,13 +102,6 @@ function playerCarFrame(car, isHoodCam) {
   const roll = isHoodCam ? car.roll : car.roll + car.steerRoll;
   const toWorld = (localX, localY, localZ) => transformPoint(localX, localY, localZ, car.x, centerY, car.z, car.heading, pitch, roll);
   return { car, toWorld, center: [car.x, centerY, car.z], yaw: car.heading, pitch, roll, isHoodCam };
-}
-
-function pushPlayerCarShadow(vertices, offset, body) {
-  const shadowY = -PLAYER_CAR_RIDE_HEIGHT + 0.03 - (body.isHoodCam ? 0 : body.car.suspBob);
-  const { toWorld } = body;
-  offset = pushQuad(vertices, offset, toWorld(-1.15, shadowY, -2.45), toWorld(1.15, shadowY, -2.45), toWorld(1.15, shadowY, 2.45), toWorld(-1.15, shadowY, 2.45), PLAYER_CAR_FINISH.shadow, MATERIAL.PLASTER, 0.5, 0.45);
-  return pushQuad(vertices, offset, toWorld(-0.95, shadowY + 0.005, -2.15), toWorld(0.95, shadowY + 0.005, -2.15), toWorld(0.95, shadowY + 0.005, 2.15), toWorld(-0.95, shadowY + 0.005, 2.15), PLAYER_CAR_FINISH.shadow, MATERIAL.PLASTER, 0.5, 0.25);
 }
 
 function bodyRing(body, section) {
@@ -174,12 +204,17 @@ function pushPlayerCarAeroParts(vertices, offset, body) {
   return pushPlayerCarPart(vertices, offset, body, { local: [0, 0.36, -1.0], size: [0.04, 0.012, 1.2], color: blackPaint, material: MATERIAL.CAR_PAINT });
 }
 
-function pushPlayerCarLights(vertices, offset, body, isBraking) {
-  const tailIntensity = isBraking ? 1.9 : 0.95;
-  const tailColor = [1.0 * tailIntensity, 0.06 * tailIntensity, 0.08 * tailIntensity];
+function pushPlayerCarTailLights(vertices, offset, body) {
+  const tailColor = PLAYER_TAIL_LIGHT_BASE_COLOR;
   offset = pushPlayerCarPart(vertices, offset, body, { local: [0, 0.33, 2.28], size: [1.52, 0.06, 0.04], color: tailColor, material: MATERIAL.GLOW });
   for (const side of [-1, 1]) {
     offset = pushPlayerCarPart(vertices, offset, body, { local: [side * 0.66, 0.24, 2.27], size: [0.3, 0.13, 0.05], color: tailColor, material: MATERIAL.GLOW });
+  }
+  return offset;
+}
+
+function pushPlayerCarHeadlights(vertices, offset, body) {
+  for (const side of [-1, 1]) {
     offset = pushPlayerCarPart(vertices, offset, body, { local: [side * 0.64, 0.15, -2.08], size: [0.42, 0.07, 0.06], color: PLAYER_CAR_FINISH.headlight, material: MATERIAL.GLOW });
     offset = pushPlayerCarPart(vertices, offset, body, { local: [side * 0.52, 0.12, -2.09], size: [0.14, 0.11, 0.05], color: [1.0, 0.97, 0.88], material: MATERIAL.GLOW });
     offset = pushPlayerCarPart(vertices, offset, body, { local: [side * 0.62, 0.09, -2.08], size: [0.3, 0.06, 0.04], color: PLAYER_CAR_FINISH.trim, material: MATERIAL.CHROME });
@@ -188,10 +223,9 @@ function pushPlayerCarLights(vertices, offset, body, isBraking) {
   return offset;
 }
 
-function pushPlayerWheel(vertices, offset, body, { side, axle, steer, spin }) {
-  const hub = body.toWorld(side * PLAYER_WHEEL_TRACK, PLAYER_WHEEL_RADIUS - PLAYER_CAR_RIDE_HEIGHT, axle);
-  const wheelYaw = body.yaw + steer;
-  const toWheel = (localX, localY, localZ) => transformPoint(localX, localY, localZ, hub[0], hub[1], hub[2], wheelYaw, body.pitch + spin, body.roll);
+function pushPlayerWheel(vertices, offset, side) {
+  const hub = PLAYER_WHEEL_HUB;
+  const toWheel = (localX, localY, localZ) => [localX, localY, localZ];
   const halfWidth = PLAYER_WHEEL_WIDTH * 0.5;
   const tire = { color: PLAYER_CAR_FINISH.tire, material: MATERIAL.PLASTER, variant: 0.5, occlusion: 0.8 };
   const rim = { color: PLAYER_CAR_FINISH.rim, material: MATERIAL.CHROME, variant: 0.5, occlusion: 0.9 };
@@ -217,9 +251,7 @@ function pushPlayerWheel(vertices, offset, body, { side, axle, steer, spin }) {
   for (let spoke = 0; spoke < PLAYER_WHEEL_SPOKES; spoke++) {
     const angle = (spoke / PLAYER_WHEEL_SPOKES) * Math.PI * 2;
     const spokeCenter = toWheel(side * halfWidth * 1.06, Math.cos(angle) * PLAYER_WHEEL_RADIUS * 0.38, Math.sin(angle) * PLAYER_WHEEL_RADIUS * 0.38);
-    offset = pushBox(vertices, offset, { center: spokeCenter, size: [0.035, PLAYER_WHEEL_RADIUS * 0.66, 0.075], yaw: wheelYaw, pitch: body.pitch + spin + angle, roll: body.roll, ...rim });
+    offset = pushBox(vertices, offset, { center: spokeCenter, size: [0.035, PLAYER_WHEEL_RADIUS * 0.66, 0.075], pitch: angle, ...rim });
   }
-  offset = pushBox(vertices, offset, { center: toWheel(side * halfWidth * 1.1, 0, 0), size: [0.05, 0.09, 0.09], yaw: wheelYaw, pitch: body.pitch + spin, roll: body.roll, color: PLAYER_CAR_FINISH.chrome, material: MATERIAL.CHROME, occlusion: 1.0, variant: 0.5 });
-  const caliperCenter = transformPoint(side * halfWidth * 0.7, 0.12, -0.1, hub[0], hub[1], hub[2], wheelYaw, body.pitch, body.roll);
-  return pushBox(vertices, offset, { center: caliperCenter, size: [0.06, 0.16, 0.12], yaw: wheelYaw, pitch: body.pitch, roll: body.roll, color: PLAYER_CAR_FINISH.caliper, material: MATERIAL.CAR_PAINT, occlusion: 0.9, variant: 0.5 });
+  return pushBox(vertices, offset, { center: toWheel(side * halfWidth * 1.1, 0, 0), size: [0.05, 0.09, 0.09], color: PLAYER_CAR_FINISH.chrome, material: MATERIAL.CHROME, occlusion: 1.0, variant: 0.5 });
 }

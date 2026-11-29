@@ -3,8 +3,8 @@
 
 const WATER_STYLE_LAKE_PROMENADE = 0;
 const WATER_STYLE_CASCADE_FOUNTAIN = 1;
+const WATER_STYLE_RIVER_QUAY = 2;
 const WATERFRONT_LANDMARK_SLOT = 9;
-const RIVER_PIER_SLOTS = Object.freeze([6, 12]);
 
 const PARK_THEME_REFLECTING_FOUNTAIN = 0;
 const PARK_THEME_CANOPY_PAVILION = 1;
@@ -14,6 +14,20 @@ const PARK_BENCH_SLOT_PERIOD = 3;
 const PARK_BENCH_SLOT_PHASE = 1;
 const PARK_FOOTPATH_SETBACK_METERS = 6.8;
 const PARK_BENCH_OFFSET_FROM_PATH_METERS = 1.75;
+const GARDEN_TREE_SPECIES = Object.freeze([
+  "londonPlane", "pinOak", "americanElm", "tulipTree", "sugarMaple", "sweetgum", "easternWhitePine",
+  "blueSpruce", "weepingWillow", "littleleafLinden", "zelkova", "norwayMaple", "redMaple", "whiteBirch",
+  "ginkgo", "honeyLocust", "jacaranda", "yoshinoCherry", "saucerMagnolia", "columnarHornbeam", "italianCypress"
+]);
+const GARDEN_NEAR_TREES_PER_SEGMENT = 3;
+const GARDEN_FAR_TREES_PER_SEGMENT = 4;
+const GARDEN_NEAREST_TREE_CURB_GAP_METERS = 9.5;
+const GARDEN_FAR_EDGE_INSET_METERS = 5.0;
+const GARDEN_MONUMENT_CLEAR_CURB_GAP_METERS = 27.0;
+const GARDEN_SHORTEST_HEIGHT_SEED = 0.45;
+const GARDEN_MIN_CROWN_RADIUS_METERS = 2.5;
+const GARDEN_MAX_CROWN_RADIUS_METERS = 8.0;
+const GARDEN_CROWN_ROAD_CLEARANCE_METERS = 2.0;
 
 function pushManhattanWaterFeatureSide(vertices, offset, x, y, z, yaw, side, segIndex, inBlockIdx, roadHalfWidth, waterStyle) {
   const rightX = Math.cos(yaw);
@@ -43,19 +57,69 @@ function pushManhattanWaterFeatureSide(vertices, offset, x, y, z, yaw, side, seg
 }
 
 function pushManhattanParkBlock(vertices, offset, x, y, z, yaw, side, segIndex, inBlockIdx, roadHalfWidth, parkTheme) {
-  const rightX = Math.cos(yaw);
-  const rightZ = -Math.sin(yaw);
-  const primarySeed = seededRandom(segIndex * 41.0 + side * 7.0);
-  const secondarySeed = seededRandom(segIndex * 89.0 + side * 19.0);
-
-  const park = { x, y, z, yaw, side, segIndex, inBlockIdx, roadHalfWidth, rightX, rightZ, primarySeed, secondarySeed };
+  const park = describePark({ x, y, z, yaw, side, segIndex, inBlockIdx, roadHalfWidth });
   offset = pushParkFootpath(vertices, offset, park);
 
   if (inBlockIdx === PARK_MONUMENT_SLOT) {
     return pushParkMonument(vertices, offset, park, parkTheme);
   }
-  if (primarySeed > 0.16) plantParkTreeAndGrove(park);
+  if (park.primarySeed > 0.16) plantParkTreeAndGrove(park);
   return offset;
+}
+
+function pushGardenDriveSide(vertices, offset, { segment, side }) {
+  const { startNode, startInfo, startRoadHalfWidth, pointAlong } = segment;
+  const { x, y, z, heading, index } = startNode;
+  const park = describePark({ x, y, z, yaw: heading, side, segIndex: index, inBlockIdx: startInfo.inBlockIdx, roadHalfWidth: startRoadHalfWidth });
+  offset = pushParkFootpath(vertices, offset, park);
+  const isMonumentSlot = Math.abs(startInfo.inBlockIdx - PARK_MONUMENT_SLOT) <= 1;
+  if (startInfo.inBlockIdx === PARK_MONUMENT_SLOT) offset = pushParkMonument(vertices, offset, park, startInfo.parkTheme);
+  plantGardenWoodland({
+    pointAlong, side, segmentIndex: index, roadHalfWidth: startRoadHalfWidth,
+    fromCurbGapMeters: GARDEN_NEAREST_TREE_CURB_GAP_METERS,
+    toCurbGapMeters: ROADSIDE_BAND_REACH_METERS,
+    treeCount: GARDEN_NEAR_TREES_PER_SEGMENT,
+    clearsMonument: isMonumentSlot
+  });
+  return offset;
+}
+
+function plantFarGardenWoodland({ pointAlong, side, segmentIndex, roadHalfWidth, reachMeters }) {
+  plantGardenWoodland({
+    pointAlong, side, segmentIndex, roadHalfWidth,
+    fromCurbGapMeters: ROADSIDE_BAND_REACH_METERS,
+    toCurbGapMeters: reachMeters - roadHalfWidth - GARDEN_FAR_EDGE_INSET_METERS,
+    treeCount: GARDEN_FAR_TREES_PER_SEGMENT,
+    clearsMonument: false
+  });
+}
+
+function plantGardenWoodland({ pointAlong, side, segmentIndex, roadHalfWidth, fromCurbGapMeters, toCurbGapMeters, treeCount, clearsMonument }) {
+  if (toCurbGapMeters <= fromCurbGapMeters) return;
+  for (let treeNumber = 0; treeNumber < treeCount; treeNumber++) {
+    const treeSeed = segmentIndex * 17.3 + side * 5.1 + treeNumber * 31.7 + fromCurbGapMeters * 0.37;
+    const curbGapMeters = lerp(fromCurbGapMeters, toCurbGapMeters, seededRandom(treeSeed));
+    if (clearsMonument && curbGapMeters < GARDEN_MONUMENT_CLEAR_CURB_GAP_METERS) continue;
+    const [treeX, , treeZ] = pointAlong(seededRandom(treeSeed + 0.71), side * (roadHalfWidth + curbGapMeters), 0);
+    const heightSeed = lerp(GARDEN_SHORTEST_HEIGHT_SEED, 1.0, seededRandom(treeSeed + 2.39));
+    const choice = chooseTreeFromSpecies(GARDEN_TREE_SPECIES, { pickSeed: seededRandom(treeSeed + 4.13), heightSeed });
+    plantStreetTree({
+      x: treeX, y: localGroundHeightAt(treeX, treeZ), z: treeZ,
+      ...choice,
+      maxCrownRadiusMeters: clamp(curbGapMeters - GARDEN_CROWN_ROAD_CLEARANCE_METERS, GARDEN_MIN_CROWN_RADIUS_METERS, GARDEN_MAX_CROWN_RADIUS_METERS),
+      seed: seededRandom(treeSeed + 6.07)
+    });
+  }
+}
+
+function describePark({ x, y, z, yaw, side, segIndex, inBlockIdx, roadHalfWidth }) {
+  return {
+    x, y, z, yaw, side, segIndex, inBlockIdx, roadHalfWidth,
+    rightX: Math.cos(yaw),
+    rightZ: -Math.sin(yaw),
+    primarySeed: seededRandom(segIndex * 41.0 + side * 7.0),
+    secondarySeed: seededRandom(segIndex * 89.0 + side * 19.0)
+  };
 }
 
 function pushWaterSplashCrests(vertices, offset, x, y, z, yaw, seed) {
@@ -68,25 +132,6 @@ function pushWaterSplashCrests(vertices, offset, x, y, z, yaw, seed) {
     const crestHeight = 0.55 + ((seed * (i + 2)) % 0.65);
     offset = pushRoundedDome(vertices, offset, crestX, y + crestHeight * 0.35, crestZ, 0.85, crestHeight, 0.85, 6, 3, i % 2 === 0 ? foamWhite : sprayCyan, 4.0, 1.45, 0.35);
   }
-  return offset;
-}
-
-function pushLakeSailboat(vertices, offset, x, y, z, yaw, scale = 1.0) {
-  const hullColor = [0.92, 0.94, 0.98];
-  const sailColor = [0.98, 0.86, 0.65];
-  offset = pushBox(vertices, offset, {
-    center: [x, y + 0.25 * scale, z],
-    size: [1.4 * scale, 0.5 * scale, 3.6 * scale],
-    yaw,
-    color: hullColor,
-    material: MATERIAL.METAL,
-    occlusion: 1.0
-  });
-  const bowPoint = transformPoint(0, 0.5 * scale, -1.1 * scale, x, y, z, yaw, 0, 0);
-  const sternPoint = transformPoint(0, 0.5 * scale,  1.2 * scale, x, y, z, yaw, 0, 0);
-  const mastTop = transformPoint(0, 3.8 * scale,  0.0,         x, y, z, yaw, 0, 0);
-  offset = pushTriangle(vertices, offset, bowPoint, sternPoint, mastTop, sailColor, MATERIAL.TERRAIN, 0.4, 1.0, 1.0, 1.05);
-  offset = pushTriangle(vertices, offset, sternPoint, bowPoint, mastTop, sailColor, MATERIAL.TERRAIN, 0.4, 1.0, 1.0, 1.05);
   return offset;
 }
 
@@ -103,8 +148,8 @@ function pushSeawall(vertices, offset, shore, { centerY, thickness, height, colo
 }
 
 function pushLakePromenadeShore(vertices, offset, shore) {
-  const { y, side, inBlockIdx, roadHalfWidth, primarySeed, secondarySeed } = shore;
-  const waterY = y - 0.55;
+  const { y, inBlockIdx } = shore;
+  const waterY = y + valleyWaterLevel(WATER_STYLE_LAKE_PROMENADE);
   offset = pushSeawall(vertices, offset, shore, { centerY: y - 2.2, thickness: 0.95, height: 5.8, color: [0.74, 0.71, 0.65], occlusion: 0.95 });
 
   if (inBlockIdx % 2 === 1) {
@@ -114,11 +159,6 @@ function pushLakePromenadeShore(vertices, offset, shore) {
   if (inBlockIdx === WATERFRONT_LANDMARK_SLOT) {
     return pushLakeFootbridge(vertices, offset, shore, waterY);
   }
-  if (inBlockIdx % 4 === 2) {
-    const boatLateral = (roadHalfWidth + 16.0 + primarySeed * 10.0) * side;
-    const { x: boatX, z: boatZ } = planarPointAcrossRoad(shore, boatLateral);
-    return pushLakeSailboat(vertices, offset, boatX, waterY, boatZ, shore.yaw + secondarySeed * 3.14, 0.78);
-  }
   return offset;
 }
 
@@ -127,7 +167,7 @@ function plantPromenadeTree(shore) {
   const { x: treeX, z: treeZ } = planarPointAcrossRoad(shore, (roadHalfWidth + 5.2) * side);
   const choice = chooseTreeFromSpecies(PROMENADE_TREE_SPECIES, { pickSeed: seededRandom(segIndex - inBlockIdx + side * 3.1), heightSeed: secondarySeed });
   plantStreetTree({
-    x: treeX, y: y + 0.2, z: treeZ,
+    x: treeX, y: localGroundHeightAt(treeX, treeZ), z: treeZ,
     ...choice,
     ...roadsideCrownLimits(choice.heightMeters, { overhangCrownRadiusMeters: 4.6, tightCrownRadiusMeters: 3.0 }),
     seed: primarySeed
@@ -158,11 +198,11 @@ function pushLakeFootbridge(vertices, offset, shore, waterY) {
 
 function pushCascadeFountainShore(vertices, offset, shore) {
   const { y, side, inBlockIdx, roadHalfWidth, secondarySeed } = shore;
-  const waterY = y - 1.35;
+  const waterY = y + valleyWaterLevel(WATER_STYLE_CASCADE_FOUNTAIN);
   offset = pushSeawall(vertices, offset, shore, { centerY: y - 2.6, thickness: 1.1, height: 6.5, color: [0.76, 0.73, 0.67], occlusion: 0.96 });
   offset = pushCascadeWaterfall(vertices, offset, shore, waterY);
 
-  if (inBlockIdx % 3 === 1) {
+  if (inBlockIdx % 3 === 1 && isValleyFullyFlooded(inBlockIdx)) {
     const { x: jetX, z: jetZ } = planarPointAcrossRoad(shore, (roadHalfWidth + 17.5) * side);
     offset = pushWaterSplashCrests(vertices, offset, jetX, waterY, jetZ, shore.yaw, secondarySeed);
   }
@@ -194,19 +234,13 @@ function pushCascadeWaterfall(vertices, offset, shore, waterY) {
 }
 
 function pushRiverPierShore(vertices, offset, shore) {
-  const { x, y, z, yaw, side, inBlockIdx, roadHalfWidth, primarySeed } = shore;
-  const waterY = y - 2.35;
+  const { x, y, z, yaw, side, inBlockIdx } = shore;
+  const waterY = y + valleyWaterLevel(WATER_STYLE_RIVER_QUAY);
   offset = pushSeawall(vertices, offset, shore, { centerY: y - 3.4, thickness: 0.95, height: 8.2, color: [0.50, 0.49, 0.47], occlusion: 0.94 });
 
   if (inBlockIdx % 4 === 2) {
     offset = pushSeawallLamp(vertices, offset, shore);
   }
-  if (RIVER_PIER_SLOTS.includes(inBlockIdx)) {
-    offset = pushRiverPierWithBoat(vertices, offset, shore, waterY);
-  }
-
-  const { x: splashX, z: splashZ } = planarPointAcrossRoad(shore, (roadHalfWidth + 10.5 + primarySeed * 3.5) * side);
-  offset = pushWaterSplashCrests(vertices, offset, splashX, waterY, splashZ, yaw, primarySeed);
 
   if (inBlockIdx === WATERFRONT_LANDMARK_SLOT) {
     offset = pushManhattanRiverBridgeTower(vertices, offset, x, waterY, z, yaw, side);
@@ -234,27 +268,12 @@ function pushSeawallLamp(vertices, offset, shore) {
   });
 }
 
-function pushRiverPierWithBoat(vertices, offset, shore, waterY) {
-  const { yaw, side, rightX, rightZ } = shore;
-  const { x: pierX, z: pierZ } = planarPointAcrossRoad(shore, (shore.roadHalfWidth + 14.5) * side);
-  offset = pushBox(vertices, offset, {
-    center: [pierX, waterY + 0.45, pierZ],
-    size: [18.0, 0.45, 2.4],
-    yaw,
-    color: [0.52, 0.38, 0.26],
-    material: MATERIAL.STONE,
-    occlusion: 0.95,
-    variant: 0.1
-  });
-  return pushLakeSailboat(vertices, offset, pierX + rightX * (side * 4.5), waterY, pierZ + rightZ * (side * 4.5) + 2.8, yaw, 1.25);
-}
-
 function pushWaterfrontBackdrop(vertices, offset, shore) {
   const { y, side, inBlockIdx, roadHalfWidth, primarySeed, secondarySeed } = shore;
   if (inBlockIdx % 2 === 1) {
     const { x: farTreeX, z: farTreeZ } = planarPointAcrossRoad(shore, (roadHalfWidth + 42.0 + primarySeed * 8.0) * side);
     const choice = chooseTreeFromSpecies(PARK_TREE_SPECIES, { pickSeed: secondarySeed, heightSeed: primarySeed });
-    plantStreetTree({ x: farTreeX, y: y + 1.5, z: farTreeZ, ...choice, seed: primarySeed });
+    plantStreetTree({ x: farTreeX, y: localGroundHeightAt(farTreeX, farTreeZ), z: farTreeZ, ...choice, seed: primarySeed });
   }
   if (inBlockIdx % 5 === 3) {
     const bluffLateral = (roadHalfWidth + 58.0 + secondarySeed * 14.0) * side;
@@ -406,13 +425,13 @@ function pushWaterfallWallMonument(vertices, offset, monument) {
 }
 
 function plantParkTreeAndGrove(park) {
-  const { y, side, segIndex, inBlockIdx, roadHalfWidth, primarySeed, secondarySeed } = park;
+  const { side, segIndex, inBlockIdx, roadHalfWidth, primarySeed, secondarySeed } = park;
   const treeLateral = (roadHalfWidth + 10.5 + secondarySeed * 28.0) * side;
   const { x: treeX, z: treeZ } = planarPointAcrossRoad(park, treeLateral);
   const curbGapMeters = treeLateral * side - roadHalfWidth;
   const choice = chooseTreeFromSpecies(PARK_TREE_SPECIES, { pickSeed: seededRandom(segIndex * 3.7 + side * 0.9), heightSeed: primarySeed });
   plantStreetTree({
-    x: treeX, y, z: treeZ,
+    x: treeX, y: localGroundHeightAt(treeX, treeZ), z: treeZ,
     ...choice,
     maxCrownRadiusMeters: clamp(curbGapMeters - 2.0, 2.5, 7.0),
     seed: primarySeed
@@ -424,13 +443,13 @@ function plantParkTreeAndGrove(park) {
 }
 
 function plantParkGroveTree(park, firstTreeCurbGapMeters) {
-  const { y, side, segIndex, roadHalfWidth, secondarySeed } = park;
+  const { side, segIndex, roadHalfWidth, secondarySeed } = park;
   const groveSeed = seededRandom(segIndex * 13.3 + side * 41.0);
   const groveCurbGapMeters = firstTreeCurbGapMeters > 24.0 ? 11.0 + groveSeed * 5.0 : 30.0 + groveSeed * 9.0;
   const { x: groveX, z: groveZ } = planarPointAcrossRoad(park, (roadHalfWidth + groveCurbGapMeters) * side);
   const groveChoice = chooseTreeFromSpecies(PARK_TREE_SPECIES, { pickSeed: groveSeed, heightSeed: 1.0 - secondarySeed });
   plantStreetTree({
-    x: groveX, y, z: groveZ,
+    x: groveX, y: localGroundHeightAt(groveX, groveZ), z: groveZ,
     ...groveChoice,
     maxCrownRadiusMeters: clamp(groveCurbGapMeters - 2.0, 2.5, 7.0),
     seed: groveSeed

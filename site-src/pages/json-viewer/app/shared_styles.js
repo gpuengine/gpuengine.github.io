@@ -42,6 +42,10 @@ export const toolbarStyles = css`
     color: var(--accent-ink);
   }
 
+  .tool-button .icon {
+    flex: none;
+  }
+
   .tool-button--icon {
     width: 1.9rem;
     padding: 0;

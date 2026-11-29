@@ -25,11 +25,14 @@ const DRIVE_LIMIT_RESPONSE_PER_SECOND = 10.0;
 const GROUND_SETTLE_PER_SECOND = 18.0;
 const CURB_CLIMB_PER_SECOND = 16.0;
 const MAX_CURB_SINK = 0.2;
+const MAX_OVERLAPPING_SURFACE_CLIMB_METERS = 4.5;
+const AUTOPILOT_BEND_DECELERATION = 7.0;
+const AUTOPILOT_BEND_BRAKE_PER_SECOND = 30.0;
 
 const JUNCTION_BLOCK_INFO = {
   active: true, inBlockIdx: 1, blockNumber: 0, isIntersection: true, isCrosswalk: false, isMidBlockCrossing: false,
   pavementStyle: 0, isWideBoulevardBlock: false,
-  roadHalfWidth: 5.6, overBridgeStyle: -1, leftIsPark: false, rightIsPark: false,
+  roadHalfWidth: STREET_ROAD_HALF_WIDTH_METERS, overBridgeStyle: -1, leftIsPark: false, rightIsPark: false, isGardenDrive: false,
   parkTheme: 0, leftIsField: false, rightIsField: false, fieldStyle: 0, leftIsValley: false, rightIsValley: false, waterStyle: 0, waterSide: 1
 };
 
@@ -49,6 +52,7 @@ function updateSimulation(dt, renderer, sound) {
   if (state.autoSteer) keepDistanceFromTrafficAhead(car, dt);
   const assistPlan = planCrossroadAssist(car, crossroad);
   slowForCrossroad(car, crossroad, assistPlan, dt);
+  if (state.autoSteer) slowForSharpBend(car, roadFrame, dt);
   car.braking = controls.braking || controls.handbrake;
   turnCar(car, decideSteering(car, roadFrame, crossroad, assistPlan, dt), controls.handbrake, dt);
 
@@ -123,8 +127,7 @@ function classifyCarSurface(car, roadFrame) {
   const distanceFromCenter = Math.abs(roadFrame.lateralOffset);
   const carSide = roadFrame.lateralOffset < 0 ? -1 : 1;
   if (!roadFrame.onEdge) {
-    const distanceFromJunction = Math.hypot(car.x - roadFrame.centerX, car.z - roadFrame.centerZ);
-    car.surface = distanceFromJunction <= carLocation.junction.radius + 0.3 ? "cross" : "plaza";
+    car.surface = isInsideJunctionRoadway(carLocation.junction, car.x, car.z) ? "cross" : "plaza";
   } else if (distanceFromCenter <= blockInfo.roadHalfWidth - 0.08) {
     car.surface = "road";
   } else if (blockInfo.isIntersection && distanceFromCenter < PARALLEL_STREET_LAT) {
@@ -189,6 +192,15 @@ function slowForCrossroad(car, crossroad, assistPlan, dt) {
     car.speed = Math.max(approachCap, car.speed - 42.0 * dt);
     car.accelPitch = lerp(car.accelPitch, -0.03, dt * 8);
   }
+}
+
+function slowForSharpBend(car, roadFrame, dt) {
+  if (!roadFrame.onEdge) return;
+  const bendAhead = findSharpBendAhead(carLocation.edge, carLocation.edgePosition, roadFrame.travelDirection);
+  const cap = speedCapApproachingBend(bendAhead, AUTOPILOT_BEND_DECELERATION);
+  if (car.speed <= cap) return;
+  car.speed = Math.max(cap, car.speed - AUTOPILOT_BEND_BRAKE_PER_SECOND * dt);
+  car.accelPitch = lerp(car.accelPitch, -0.03, dt * 8);
 }
 
 function decideSteering(car, roadFrame, crossroad, assistPlan, dt) {
@@ -424,14 +436,15 @@ function updateCollisionFeedback(car, hitSomething, sound, dt) {
 }
 
 function followGround(car, roadFrame, axes, dt) {
-  const groundY = terrainHeightAt(car.x, car.z) + roadFrame.centerY + groundOffsetUnder(roadFrame, car.x, car.z);
+  const isOffRoadway = car.offRoad || car.surface === "plaza";
+  const groundY = terrainHeightAt(car.x, car.z) + roadFrame.centerY + groundOffsetUnder(roadFrame, car.x, car.z, isOffRoadway);
   let terrainPitch = terrainPitchAlong(car.x, car.z, car.heading, CAR_HALF_LENGTH);
   let terrainRoll = terrainRollAcross(car.x, car.z, car.heading, CAR_HALF_WIDTH);
-  if (car.offRoad || car.surface === "plaza") {
-    const frontHeight = groundOffsetUnder(roadFrame, car.x + axes.forwardX * 1.6, car.z + axes.forwardZ * 1.6);
-    const backHeight = groundOffsetUnder(roadFrame, car.x - axes.forwardX * 1.6, car.z - axes.forwardZ * 1.6);
-    const rightHeight = groundOffsetUnder(roadFrame, car.x + axes.rightX * 0.9, car.z + axes.rightZ * 0.9);
-    const leftHeight = groundOffsetUnder(roadFrame, car.x - axes.rightX * 0.9, car.z - axes.rightZ * 0.9);
+  if (isOffRoadway) {
+    const frontHeight = groundOffsetUnder(roadFrame, car.x + axes.forwardX * 1.6, car.z + axes.forwardZ * 1.6, true);
+    const backHeight = groundOffsetUnder(roadFrame, car.x - axes.forwardX * 1.6, car.z - axes.forwardZ * 1.6, true);
+    const rightHeight = groundOffsetUnder(roadFrame, car.x + axes.rightX * 0.9, car.z + axes.rightZ * 0.9, true);
+    const leftHeight = groundOffsetUnder(roadFrame, car.x - axes.rightX * 0.9, car.z - axes.rightZ * 0.9, true);
     terrainPitch += Math.atan2(frontHeight - backHeight, 3.2);
     terrainRoll += Math.atan2(rightHeight - leftHeight, 1.8);
   }
@@ -442,17 +455,20 @@ function followGround(car, roadFrame, axes, dt) {
   car.steerRoll = lerp(car.steerRoll, car.steerAngle * (car.speed / 45.0) * 0.085, dt * 8.0);
 }
 
-function groundOffsetUnder(roadFrame, worldX, worldZ) {
+function groundOffsetUnder(roadFrame, worldX, worldZ, includesNeighbourSurfaces) {
+  const trackedOffset = trackedGroundOffsetUnder(roadFrame, worldX, worldZ);
+  if (!includesNeighbourSurfaces) return trackedOffset;
+  const neighbourOffset = highestStreamedGroundHeightAt(worldX, worldZ) - terrainHeightAt(worldX, worldZ) - roadFrame.centerY;
+  const climb = neighbourOffset - trackedOffset;
+  return climb > 0 && climb <= MAX_OVERLAPPING_SURFACE_CLIMB_METERS ? neighbourOffset : trackedOffset;
+}
+
+function trackedGroundOffsetUnder(roadFrame, worldX, worldZ) {
   if (!roadFrame.onEdge) {
-    const distance = Math.hypot(worldX - roadFrame.centerX, worldZ - roadFrame.centerZ);
-    return distance <= carLocation.junction.radius + 0.4 ? 0.0 : 0.18;
+    return isInsideJunctionRoadway(carLocation.junction, worldX, worldZ) ? 0.0 : JUNCTION_CORNER_CURB_HEIGHT_METERS;
   }
   const lateral = (worldX - roadFrame.centerX) * roadFrame.rightX + (worldZ - roadFrame.centerZ) * roadFrame.rightZ;
-  return lerp(
-    groundHeightAtLateral(roadFrame.startNode, lateral, worldX, worldZ),
-    groundHeightAtLateral(roadFrame.endNode, lateral, worldX, worldZ),
-    roadFrame.segmentFraction
-  );
+  return surfaceOffsetBetweenNodes(roadFrame.startNode, roadFrame.endNode, lateral, roadFrame.segmentFraction, worldX, worldZ);
 }
 
 function updateSuspension(car, dt) {

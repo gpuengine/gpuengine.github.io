@@ -4,11 +4,12 @@
 const COMPACT_HDR_FORMAT = "rg11b10ufloat";
 const WIDE_HDR_FORMAT = "rgba16float";
 const COMPACT_HDR_FEATURE = "rg11b10ufloat-renderable";
-const MSAA_SAMPLE_COUNT = 4;
 const CONTACT_SHADING_FORMAT = "rgba8unorm";
 const BLOOM_MIN_MIP_PIXELS = 8;
 const POST_UNIFORM_BYTES = 64;
 const FULLSCREEN_TRIANGLE_VERTICES = 3;
+const NEUTRAL_CONTACT_SHADING_SIZE = [1, 1];
+const NEUTRAL_CONTACT_SHADING_COLOR = { r: 1, g: 0, b: 0, a: 1 };
 
 const POST_EFFECT_SETTINGS = Object.freeze({
   bloomStrength: 0.42,
@@ -105,10 +106,10 @@ fn ambientOcclusionAt(pixel : vec2<i32>, center : vec3<f32>, normal : vec3<f32>,
     let toSample = viewPositionAt(samplePixel) - center;
     let distanceSquared = dot(toSample, toSample);
     let facing = dot(normal, toSample) * inverseSqrt(max(distanceSquared, 1e-4));
-    let falloff = 1.0 - smoothstep(radiusSquared * 0.5, radiusSquared * 2.0, distanceSquared);
+    let falloff = smoothstep(radiusSquared * 2.0, radiusSquared * 0.5, distanceSquared);
     occlusion += max(facing - OCCLUSION_BIAS, 0.0) * falloff;
   }
-  return clamp(1.0 - occlusion / f32(sampleCount) * OCCLUSION_INTENSITY, 0.0, 1.0);
+  return saturate(1.0 - occlusion / f32(sampleCount) * OCCLUSION_INTENSITY);
 }
 
 fn inverseDepthAt(pixel : vec2<i32>) -> f32 {
@@ -136,7 +137,7 @@ fn fs_contact_shading(in : FullscreenOut) -> @location(0) vec4<f32> {
   let normal = surfaceNormalAt(pixel, center);
   let occlusion = ambientOcclusionAt(pixel, center, normal, interleavedGradientNoise(in.position.xy));
   let curvature = edgeCurvatureAt(pixel);
-  let isNotSilhouette = 1.0 - smoothstep(EDGE_SILHOUETTE_CURVATURE, EDGE_SILHOUETTE_CURVATURE * 2.0, abs(curvature));
+  let isNotSilhouette = smoothstep(EDGE_SILHOUETTE_CURVATURE * 2.0, EDGE_SILHOUETTE_CURVATURE, abs(curvature));
   let convexEdge = smoothstep(EDGE_MIN_CURVATURE, EDGE_FULL_CURVATURE, curvature) * isNotSilhouette;
   let concaveCrease = smoothstep(EDGE_MIN_CURVATURE, EDGE_FULL_CURVATURE, -curvature) * isNotSilhouette;
   return vec4<f32>(occlusion, convexEdge, concaveCrease, 1.0);
@@ -276,27 +277,41 @@ class PostProcessChain {
   resize(width, height) {
     if (this.targets) this.destroyTargets();
     const device = this.device;
+    const { msaaSampleCount, usesContactShading } = this.quality;
     const halfWidth = Math.max(1, Math.floor(width / 2));
     const halfHeight = Math.max(1, Math.floor(height / 2));
     const shadingDivisor = this.quality.contactShadingDivisor;
-    const shadingSize = [Math.max(1, Math.floor(width / shadingDivisor)), Math.max(1, Math.floor(height / shadingDivisor))];
+    const shadingSize = usesContactShading ? [Math.max(1, Math.floor(width / shadingDivisor)), Math.max(1, Math.floor(height / shadingDivisor))] : NEUTRAL_CONTACT_SHADING_SIZE;
     const bloomMipCount = Math.max(1, Math.min(this.quality.bloomMipCount, Math.floor(Math.log2(Math.min(halfWidth, halfHeight) / BLOOM_MIN_MIP_PIXELS)) + 1));
-    const sceneColor = device.createTexture({ size: [width, height], format: this.hdrFormat, sampleCount: MSAA_SAMPLE_COUNT, usage: GPUTextureUsage.RENDER_ATTACHMENT });
+    const isMultisampled = msaaSampleCount > 1;
     const resolvedColor = device.createTexture({ size: [width, height], format: this.hdrFormat, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING });
-    const sceneDepth = device.createTexture({ size: [width, height], format: DEPTH_FORMAT, sampleCount: MSAA_SAMPLE_COUNT, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING });
+    const sceneColor = isMultisampled ? device.createTexture({ size: [width, height], format: this.hdrFormat, sampleCount: msaaSampleCount, usage: GPUTextureUsage.RENDER_ATTACHMENT }) : resolvedColor;
+    const depthUsage = usesContactShading ? GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING : GPUTextureUsage.RENDER_ATTACHMENT;
+    const sceneDepth = device.createTexture({ size: [width, height], format: DEPTH_FORMAT, sampleCount: msaaSampleCount, usage: depthUsage });
     const contactShading = device.createTexture({ size: shadingSize, format: CONTACT_SHADING_FORMAT, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING });
     const bloom = device.createTexture({ size: [halfWidth, halfHeight], format: this.hdrFormat, mipLevelCount: bloomMipCount, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING });
     const bloomMipViews = Array.from({ length: bloomMipCount }, (_, mipLevel) => bloom.createView({ baseMipLevel: mipLevel, mipLevelCount: 1 }));
     this.targets = {
       width, height,
-      textures: [sceneColor, resolvedColor, sceneDepth, contactShading, bloom],
-      sceneColorView: sceneColor.createView(),
+      isMultisampled,
+      textures: [...new Set([sceneColor, resolvedColor, sceneDepth, contactShading, bloom])],
+      sceneColorView: isMultisampled ? sceneColor.createView() : null,
       resolvedColorView: resolvedColor.createView(),
       sceneDepthView: sceneDepth.createView(),
       contactShadingView: contactShading.createView(),
       bloomMipViews
     };
     this.bindGroups = this.createBindGroups();
+    if (!usesContactShading) this.fillNeutralContactShading();
+  }
+
+  fillNeutralContactShading() {
+    const encoder = this.device.createCommandEncoder();
+    const pass = encoder.beginRenderPass({
+      colorAttachments: [{ view: this.targets.contactShadingView, clearValue: NEUTRAL_CONTACT_SHADING_COLOR, loadOp: "clear", storeOp: "store" }]
+    });
+    pass.end();
+    this.device.queue.submit([encoder.finish()]);
   }
 
   destroyTargets() {
@@ -313,7 +328,7 @@ class PostProcessChain {
     });
     const mips = targets.bloomMipViews;
     return {
-      contactShading: this.device.createBindGroup({ layout: pipelines.contactShading.getBindGroupLayout(0), entries: [uniformEntry, { binding: 1, resource: targets.sceneDepthView }] }),
+      contactShading: this.quality.usesContactShading ? this.device.createBindGroup({ layout: pipelines.contactShading.getBindGroupLayout(0), entries: [uniformEntry, { binding: 1, resource: targets.sceneDepthView }] }) : null,
       bloomPrefilter: bloomPass(pipelines.bloomPrefilter, targets.resolvedColorView, true),
       bloomDownsample: mips.slice(0, -1).map(view => bloomPass(pipelines.bloomDownsample, view, false)),
       bloomUpsample: mips.slice(1).map(view => bloomPass(pipelines.bloomUpsample, view, false)),
@@ -340,7 +355,9 @@ class PostProcessChain {
   }
 
   sceneColorAttachment() {
-    return { view: this.targets.sceneColorView, resolveTarget: this.targets.resolvedColorView, clearValue: SCENE_CLEAR_COLOR, loadOp: "clear", storeOp: "discard" };
+    const targets = this.targets;
+    if (!targets.isMultisampled) return { view: targets.resolvedColorView, clearValue: SCENE_CLEAR_COLOR, loadOp: "clear", storeOp: "store" };
+    return { view: targets.sceneColorView, resolveTarget: targets.resolvedColorView, clearValue: SCENE_CLEAR_COLOR, loadOp: "clear", storeOp: "discard" };
   }
 
   depthPrepassAttachment() {
@@ -348,11 +365,13 @@ class PostProcessChain {
   }
 
   sceneDepthAttachment() {
-    return { view: this.targets.sceneDepthView, depthLoadOp: "load", depthStoreOp: "store" };
+    const depthStoreOp = this.quality.usesContactShading ? "store" : "discard";
+    if (this.quality.usesDepthPrepass) return { view: this.targets.sceneDepthView, depthLoadOp: "load", depthStoreOp };
+    return { view: this.targets.sceneDepthView, depthClearValue: 1.0, depthLoadOp: "clear", depthStoreOp };
   }
 
   encode(encoder, outputView) {
-    this.drawFullscreen(encoder, this.pipelines.contactShading, this.bindGroups.contactShading, this.targets.contactShadingView);
+    if (this.quality.usesContactShading) this.drawFullscreen(encoder, this.pipelines.contactShading, this.bindGroups.contactShading, this.targets.contactShadingView);
     this.encodeBloom(encoder);
     this.drawFullscreen(encoder, this.pipelines.composite, this.bindGroups.composite, outputView);
   }

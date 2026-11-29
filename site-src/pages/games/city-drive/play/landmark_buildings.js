@@ -6,6 +6,8 @@ const FRONTAGE_FIRST_LOT_IN_BLOCK = 5;
 const FRONTAGE_LOT_SPACING_SEGMENTS = 4;
 const SINGLE_LOT_LENGTH = 14.6;
 const DOUBLE_LOT_LENGTH = 28.0;
+const FULL_BLOCK_LOT_SPAN = FRONTAGE_LOT_COUNT;
+const FULL_BLOCK_CLEARANCE_SEGMENTS = 2;
 const LOT_GROUND = 0.18;
 const FOUNDATION_DEPTH = 4.0;
 
@@ -23,34 +25,70 @@ const SINGLE_LOT_STYLES = [
   { id: "savingsBank", build: pushNeighborhoodSavingsBank },
   { id: "storageWarehouse", build: pushStorageWarehouse },
   { id: "brutalistTower", build: pushBrutalistTower },
+  { id: "civiltaArcade", build: pushCiviltaArcadeBlock },
+  { id: "eurPortico", build: pushEurPorticoHall },
+  { id: "velascaTower", build: pushVelascaTower },
+  { id: "rossiPortico", build: pushRossiPorticoBlock },
+  { id: "habitatTerraces", build: pushHabitatTerraces },
+  { id: "cantileverStack", build: pushCantileverStack },
   { id: "suburbanHome", build: pushSuburbanHome, onlyWhereListed: true }
 ];
 
 const DOUBLE_LOT_STYLES = [
   { id: "artDeco", build: pushArtDecoSupertall },
   { id: "grandStair", build: pushGrandStairPlazaTower },
-  { id: "publicSchool", build: pushPublicSchool }
+  { id: "publicSchool", build: pushPublicSchool },
+  { id: "corvialeSlab", build: pushCorvialeSlab },
+  { id: "megastructureGate", build: pushMegastructureGate },
+  { id: "longLinesMonolith", build: pushLongLinesMonolith }
+];
+
+const FULL_BLOCK_STYLES = [
+  { id: "ribbonMegaslab", build: pushRibbonMegaslab },
+  { id: "shoppingGalleria", build: pushShoppingGalleria },
+  { id: "louvredOffice", build: pushLouvredOfficeBlock }
 ];
 
 function pushPlannedFrontage(offset, lot, blockNumber) {
-  const plannedLot = frontageLotAt(blockNumber, lot.side, lot.inBlockIdx, lot.district);
+  const lotIndex = frontageLotIndexAt(lot.inBlockIdx);
+  if (lotIndex < 0) return offset;
+  const allowsFullBlock = isFullBlockFrontageClear(lot);
+  const plannedLot = planBlockFrontage(blockNumber, lot.side, lot.district, allowsFullBlock)[lotIndex];
   if (!plannedLot) return offset;
-  const place = plannedLot.lotSpan === 2
-    ? { along: SEG_LENGTH * FRONTAGE_LOT_SPACING_SEGMENTS * 0.5, length: DOUBLE_LOT_LENGTH }
-    : { along: 0, length: SINGLE_LOT_LENGTH };
-  return plannedLot.build(offset, lot, place);
+  return plannedLot.build(offset, lot, lotPlacement(plannedLot.lotSpan));
 }
 
-function frontageLotAt(blockNumber, side, inBlockIdx, district) {
-  const lotIndex = frontageLotIndexAt(inBlockIdx);
-  if (lotIndex < 0) return null;
-  return planBlockFrontage(blockNumber, side, district)[lotIndex];
+function lotPlacement(lotSpan) {
+  const along = SEG_LENGTH * FRONTAGE_LOT_SPACING_SEGMENTS * (lotSpan - 1) * 0.5;
+  if (lotSpan === FULL_BLOCK_LOT_SPAN) return { along, length: fullBlockLength() };
+  if (lotSpan === 2) return { along, length: DOUBLE_LOT_LENGTH };
+  return { along, length: SINGLE_LOT_LENGTH };
 }
 
-function frontageBuildingCovering(blockNumber, side, inBlockIdx, district) {
+function fullBlockLength() {
+  return (FULL_BLOCK_LOT_SPAN - 1) * FRONTAGE_LOT_SPACING_SEGMENTS * SEG_LENGTH + SINGLE_LOT_LENGTH;
+}
+
+function isFullBlockFrontageClear(lot) {
+  const node = lot.edgeNode;
+  if (!node) return false;
+  const edgeNodes = node.edge.nodes;
+  const firstLotNodeIndex = node.segmentIndex - (lot.inBlockIdx - FRONTAGE_FIRST_LOT_IN_BLOCK);
+  const lastCoveredNodeIndex = firstLotNodeIndex + (FULL_BLOCK_LOT_SPAN - 1) * FRONTAGE_LOT_SPACING_SEGMENTS + FULL_BLOCK_CLEARANCE_SEGMENTS;
+  for (let nodeIndex = firstLotNodeIndex - FULL_BLOCK_CLEARANCE_SEGMENTS; nodeIndex <= lastCoveredNodeIndex; nodeIndex++) {
+    const coveredNode = edgeNodes[nodeIndex];
+    const followingNode = edgeNodes[nodeIndex + 1];
+    if (!coveredNode || !followingNode || coveredNode.info.isSharpBend) return false;
+    refreshCrossRoadClearance(coveredNode, followingNode);
+    if (lot.side < 0 ? coveredNode.hidesLeftSide : coveredNode.hidesRightSide) return false;
+  }
+  return true;
+}
+
+function frontageBuildingCovering(blockNumber, side, inBlockIdx, district, allowsFullBlock) {
   const lotIndex = frontageLotIndexAt(inBlockIdx);
   if (lotIndex < 0) return null;
-  const lots = planBlockFrontage(blockNumber, side, district);
+  const lots = planBlockFrontage(blockNumber, side, district, allowsFullBlock);
   const ownerLotIndex = lots[lotIndex] ? lotIndex : lotIndex - 1;
   const ownerLot = lots[ownerLotIndex];
   if (!ownerLot) return null;
@@ -64,7 +102,13 @@ function frontageLotIndexAt(inBlockIdx) {
   return lotIndex < FRONTAGE_LOT_COUNT ? lotIndex : -1;
 }
 
-function planBlockFrontage(blockNumber, side, district) {
+function planBlockFrontage(blockNumber, side, streetDistrict, allowsFullBlock = false) {
+  const district = frontageDistrictForBlock(blockNumber, streetDistrict);
+  const fullBlockRoll = seededRandom(blockNumber * 29.3 + side * 7.1);
+  if (allowsFullBlock && district.fullBlockWeights && fullBlockRoll < (district.fullBlockChance || 0)) {
+    const style = pickWeightedStyle(FULL_BLOCK_STYLES, district.fullBlockWeights, 0, seededRandom(blockNumber * 13.9 + side * 3.7));
+    return [{ build: style.build, styleId: style.id, lotSpan: FULL_BLOCK_LOT_SPAN }, ...new Array(FULL_BLOCK_LOT_SPAN - 1).fill(null)];
+  }
   const lots = [];
   let lotIndex = 0;
   while (lotIndex < FRONTAGE_LOT_COUNT) {

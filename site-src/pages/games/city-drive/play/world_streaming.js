@@ -21,7 +21,8 @@ const segmentStreaming = {
   visibleItems: [],
   secondsUntilVisibleRefresh: 0,
   secondsUntilEviction: 0,
-  geometryBuffer: new Float32Array(VERTS_PER_SEGMENT * FLOATS_PER_VERT)
+  geometryBuffer: new Float32Array(INDICES_PER_SEGMENT * FLOATS_PER_VERT),
+  indexBuffer: new Uint16Array(evenIndexCount(INDICES_PER_SEGMENT))
 };
 
 function streamWorldAroundCar(car, renderer, dt) {
@@ -96,7 +97,7 @@ function applyWorkerBuild(renderer, request, result) {
   if (!isCurrentSlotRequest(request, result.requestId)) return;
   segmentStreaming.latestRequestBySlot.delete(request.slot);
   Object.assign(slotItemAnchor(request.item), result.anchorUpdates);
-  renderer.uploadSegmentSlot(request.slot, result.vertexData, result.vertexCount);
+  renderer.uploadSegmentSlot(request.slot, result);
   renderer.setSlotTrees(request.slot, result.trees);
 }
 
@@ -185,10 +186,11 @@ function releaseSlot(renderer, slot) {
 }
 
 function uploadSlotItem(renderer, slot, item) {
-  const geometryBuffer = segmentStreaming.geometryBuffer;
-  const { result: vertexCount, trees } = collectTreeInstances(() => buildSlotGeometry(item, geometryBuffer));
-  drapeVerticesOnTerrain(geometryBuffer, vertexCount);
-  renderer.uploadSegmentSlot(slot, geometryBuffer, vertexCount);
+  const { geometryBuffer, indexBuffer } = segmentStreaming;
+  const { result: soupVertexCount, trees } = collectTreeInstances(() => buildSlotGeometry(item, geometryBuffer));
+  drapeVerticesOnTerrain(geometryBuffer, soupVertexCount);
+  const { vertexCount, indexCount } = weldTriangleSoup(geometryBuffer, soupVertexCount, indexBuffer, VERTS_PER_SEGMENT);
+  renderer.uploadSegmentSlot(slot, { vertexData: geometryBuffer, vertexCount, indexData: indexBuffer, indexCount });
   renderer.setSlotTrees(slot, trees);
 }
 

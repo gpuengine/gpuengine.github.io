@@ -14,6 +14,11 @@ const UNDERLAY_HEIGHT = -0.12;
 const UNDERLAY_STRIP_WIDTH = 12.0;
 
 const UNDERLAY_COLOR = [0.50, 0.49, 0.47];
+const VALLEY_UNDERLAY_BELOW_WATER_METERS = 0.08;
+const VALLEY_UNDERLAY_COLOR = Object.freeze([0.22, 0.44, 0.24]);
+const FAR_STRIP_MAX_WIDTH_METERS = 6.0;
+const SHARP_BEND_UNDERLAY_HEIGHT = -0.1;
+const SHARP_BEND_INSIDE_UNDERLAY_RADIUS_FRACTION = 0.95;
 
 const FAR_PLAZA_HEIGHT_METERS = 0.18;
 const FAR_PLAZA_COLOR = [0.52, 0.51, 0.49];
@@ -39,62 +44,110 @@ function pushFarCityContent(vertices, offset, startNode, pointAlong, roadColor) 
 
 function pushUnderlayGround(vertices, offset, startNode, pointAlong) {
   const info = startNode.info;
+  const surface = info.isSharpBend
+    ? { height: SHARP_BEND_UNDERLAY_HEIGHT, color: VALLEY_UNDERLAY_COLOR, material: MATERIAL.TERRAIN, variant: LAWN_TERRAIN_VARIANT }
+    : { height: UNDERLAY_HEIGHT, color: UNDERLAY_COLOR, material: MATERIAL.PAVING, variant: 0.85 };
   for (const side of [-1, 1]) {
     const isWaterSide = (side < 0 && info.leftIsValley) || (side > 0 && info.rightIsValley);
+    if (isWaterSide) offset = pushValleyUnderlay(vertices, offset, pointAlong, { side, info });
     const fromLateral = info.roadHalfWidth + (isWaterSide ? ROADSIDE_BAND_REACH_METERS : ROAD_SHOULDER_WIDTH_METERS);
-    for (let lateral = fromLateral; lateral < FAR_REACH; lateral += UNDERLAY_STRIP_WIDTH) {
+    const reach = underlayReach(startNode, side);
+    for (let lateral = fromLateral; lateral < reach; lateral += UNDERLAY_STRIP_WIDTH) {
       const innerLateral = side * lateral;
-      const outerLateral = side * Math.min(FAR_REACH, lateral + UNDERLAY_STRIP_WIDTH);
+      const outerLateral = side * Math.min(reach, lateral + UNDERLAY_STRIP_WIDTH);
       offset = pushGroundQuad(
         vertices, offset,
-        pointAlong(0, innerLateral, UNDERLAY_HEIGHT), pointAlong(1, innerLateral, UNDERLAY_HEIGHT),
-        pointAlong(1, outerLateral, UNDERLAY_HEIGHT), pointAlong(0, outerLateral, UNDERLAY_HEIGHT),
-        UNDERLAY_COLOR, MATERIAL.PAVING, 0.85, 0.9
+        pointAlong(0, innerLateral, surface.height), pointAlong(1, innerLateral, surface.height),
+        pointAlong(1, outerLateral, surface.height), pointAlong(0, outerLateral, surface.height),
+        surface.color, surface.material, surface.variant, 0.9
       );
     }
-    offset = pushQuayWall(vertices, offset, pointAlong, side * (FAR_REACH - QUAY_WALL_INSET_METERS));
+    if (reach === FAR_REACH) offset = pushQuayWall(vertices, offset, pointAlong, side * (FAR_REACH - QUAY_WALL_INSET_METERS));
   }
   return offset;
 }
 
+function underlayReach(startNode, side) {
+  const curvature = startNode.curvature || 0;
+  const isInsideOfCurve = curvature * side < 0;
+  if (!isInsideOfCurve || Math.abs(curvature) < 1 / FAR_REACH) return FAR_REACH;
+  return Math.min(FAR_REACH, SHARP_BEND_INSIDE_UNDERLAY_RADIUS_FRACTION / Math.abs(curvature));
+}
+
+function pushValleyUnderlay(vertices, offset, pointAlong, { side, info }) {
+  const underlayHeight = valleyWaterLevel(info.waterStyle) - VALLEY_UNDERLAY_BELOW_WATER_METERS;
+  return pushFarStrip(vertices, offset, pointAlong, {
+    from: info.roadHalfWidth + ROAD_SHOULDER_WIDTH_METERS,
+    to: info.roadHalfWidth + ROADSIDE_BAND_REACH_METERS,
+    side, height: underlayHeight, color: VALLEY_UNDERLAY_COLOR, material: MATERIAL.TERRAIN, variant: LAWN_TERRAIN_VARIANT
+  });
+}
+
 function pushQuayWall(vertices, offset, pointAlong, lateral) {
-  return pushQuad(
+  return pushFarVerticalFace(vertices, offset, pointAlong, {
+    lateral, topHeight: UNDERLAY_HEIGHT, bottomHeight: FAR_SKIRT_BOTTOM_METERS, facingSign: Math.sign(lateral),
+    surface: { color: FAR_SKIRT_COLOR, material: MATERIAL.STONE, variant: 0.1, occlusion: 0.8 }
+  });
+}
+
+function pushFarVerticalFace(vertices, offset, pointAlong, { lateral, topHeight, bottomHeight, facingSign, surface }) {
+  const outward = subtractPoints(pointAlong(0.5, lateral + facingSign, topHeight), pointAlong(0.5, lateral, topHeight));
+  return pushFacingQuad(
     vertices, offset,
-    pointAlong(0, lateral, UNDERLAY_HEIGHT), pointAlong(1, lateral, UNDERLAY_HEIGHT),
-    pointAlong(1, lateral, FAR_SKIRT_BOTTOM_METERS), pointAlong(0, lateral, FAR_SKIRT_BOTTOM_METERS),
-    FAR_SKIRT_COLOR, MATERIAL.STONE, 0.1, 0.8
+    pointAlong(0, lateral, topHeight), pointAlong(1, lateral, topHeight),
+    pointAlong(1, lateral, bottomHeight), pointAlong(0, lateral, bottomHeight),
+    outward, surface
   );
 }
 
 function pushFarCitySide(vertices, offset, farSide) {
   const { startNode, pointAlong, side } = farSide;
   const info = startNode.info;
-  const isFarCitySuppressed = side < 0 ? startNode.hidesLeftFarCity : startNode.hidesRightFarCity;
   const isValleySide = (side < 0 && info.leftIsValley) || (side > 0 && info.rightIsValley);
-  const probe = pointAlong(0.5, side * PARALLEL_STREET_LAT, 0);
-  const isBlocked = isFarCitySuppressed || isNearOtherRoad(probe[0], probe[2], 10, startNode.edge);
   const bandEdge = info.roadHalfWidth + ROADSIDE_BAND_REACH_METERS;
   const streetOuter = PARALLEL_STREET_LAT + PARALLEL_STREET_HALF_W;
-  const reach = isBlocked ? bandEdge : clearLateralReach(pointAlong, side, startNode.edge, bandEdge, FAR_REACH);
+  const reach = describeFarCityReach(startNode, pointAlong, side);
 
   if (reach <= bandEdge) return pushFarSkirt(vertices, offset, pointAlong, side * bandEdge);
+  if (info.isGardenDrive) return pushFarGarden(vertices, offset, farSide, bandEdge, reach);
   if (sideIsFieldOf(info, side)) return pushFarField(vertices, offset, farSide, bandEdge, reach);
-  if (isValleySide || reach < streetOuter + FAR_CITY_PROBE_STEP_METERS) {
+  if (isValleySide) return pushFarLawn(vertices, offset, farSide, bandEdge, reach);
+  if (reach < streetOuter + FAR_CITY_PROBE_STEP_METERS) {
     offset = pushFarPlaza(vertices, offset, farSide, bandEdge, reach);
     return pushFarSkirt(vertices, offset, pointAlong, side * reach);
   }
 
   offset = pushParallelStreet(vertices, offset, farSide, bandEdge);
-  offset = pushFarCurbFace(vertices, offset, pointAlong, side * streetOuter, 0, FAR_PLAZA_HEIGHT_METERS);
+  offset = pushFarCurbFace(vertices, offset, pointAlong, { lateral: side * streetOuter, facingSign: -side });
   offset = pushFarPlaza(vertices, offset, farSide, streetOuter, reach);
   offset = pushFarSkirt(vertices, offset, pointAlong, side * reach);
   return pushFarTowers(vertices, offset, farSide, reach);
+}
+
+function describeFarCityReach(startNode, pointAlong, side) {
+  const bandEdge = startNode.info.roadHalfWidth + ROADSIDE_BAND_REACH_METERS;
+  const isFarCitySuppressed = side < 0 ? startNode.hidesLeftFarCity : startNode.hidesRightFarCity;
+  if (isFarCitySuppressed) return bandEdge;
+  const probe = pointAlong(0.5, side * PARALLEL_STREET_LAT, 0);
+  if (isNearOtherRoad(probe[0], probe[2], 10, startNode.edge)) return bandEdge;
+  return clearLateralReach(pointAlong, side, startNode.edge, bandEdge, FAR_REACH);
 }
 
 function pushFarField(vertices, offset, { startNode, pointAlong, side }, from, to) {
   const { color, material, variant } = fieldFarSurface(startNode.info.fieldStyle);
   offset = pushFarStrip(vertices, offset, pointAlong, { from, to, side, height: FAR_PLAZA_HEIGHT_METERS, color, material, variant });
   plantFarFieldTreeLine({ pointAlong, side, segmentIndex: startNode.index, reach: to });
+  return pushFarSkirt(vertices, offset, pointAlong, side * to);
+}
+
+function pushFarLawn(vertices, offset, { pointAlong, side }, from, to) {
+  offset = pushFarStrip(vertices, offset, pointAlong, { from, to, side, height: FAR_PLAZA_HEIGHT_METERS, color: LAWN_GREEN, material: MATERIAL.TERRAIN, variant: LAWN_TERRAIN_VARIANT });
+  return pushFarSkirt(vertices, offset, pointAlong, side * to);
+}
+
+function pushFarGarden(vertices, offset, { startNode, pointAlong, side }, from, to) {
+  offset = pushFarStrip(vertices, offset, pointAlong, { from, to, side, height: FAR_PLAZA_HEIGHT_METERS, color: LAWN_GREEN, material: MATERIAL.TERRAIN, variant: LAWN_TERRAIN_VARIANT });
+  plantFarGardenWoodland({ pointAlong, side, segmentIndex: startNode.index, roadHalfWidth: startNode.info.roadHalfWidth, reachMeters: to });
   return pushFarSkirt(vertices, offset, pointAlong, side * to);
 }
 
@@ -126,13 +179,19 @@ function clearLateralReach(pointAlong, side, ownEdge, fromLateral, toLateral) {
 }
 
 function pushFarStrip(vertices, offset, pointAlong, { from, to, side, height, color, variant, material = MATERIAL.PAVING }) {
-  const near = Math.min(from * side, to * side);
-  const far = Math.max(from * side, to * side);
-  return pushGroundQuad(
-    vertices, offset,
-    pointAlong(0, near, height), pointAlong(1, near, height), pointAlong(1, far, height), pointAlong(0, far, height),
-    color, material, variant, 0.96
-  );
+  const pieceCount = Math.max(1, Math.ceil(Math.abs(to - from) / FAR_STRIP_MAX_WIDTH_METERS));
+  for (let piece = 0; piece < pieceCount; piece++) {
+    const pieceFrom = lerp(from, to, piece / pieceCount) * side;
+    const pieceTo = lerp(from, to, (piece + 1) / pieceCount) * side;
+    const near = Math.min(pieceFrom, pieceTo);
+    const far = Math.max(pieceFrom, pieceTo);
+    offset = pushGroundQuad(
+      vertices, offset,
+      pointAlong(0, near, height), pointAlong(1, near, height), pointAlong(1, far, height), pointAlong(0, far, height),
+      color, material, variant, 0.96
+    );
+  }
+  return offset;
 }
 
 function pushFarPlaza(vertices, offset, { startNode, pointAlong, side }, from, to) {
@@ -147,21 +206,17 @@ function hasLawnFarGround(startNode) {
 }
 
 function pushFarSkirt(vertices, offset, pointAlong, lateral) {
-  return pushQuad(
-    vertices, offset,
-    pointAlong(0, lateral, FAR_PLAZA_HEIGHT_METERS), pointAlong(1, lateral, FAR_PLAZA_HEIGHT_METERS),
-    pointAlong(1, lateral, FAR_SKIRT_BOTTOM_METERS), pointAlong(0, lateral, FAR_SKIRT_BOTTOM_METERS),
-    FAR_SKIRT_COLOR, MATERIAL.STONE, 0.1, 0.8
-  );
+  return pushFarVerticalFace(vertices, offset, pointAlong, {
+    lateral, topHeight: FAR_PLAZA_HEIGHT_METERS, bottomHeight: FAR_SKIRT_BOTTOM_METERS, facingSign: Math.sign(lateral),
+    surface: { color: FAR_SKIRT_COLOR, material: MATERIAL.STONE, variant: 0.1, occlusion: 0.8 }
+  });
 }
 
-function pushFarCurbFace(vertices, offset, pointAlong, lateral, firstHeight, secondHeight) {
-  return pushQuad(
-    vertices, offset,
-    pointAlong(0, lateral, firstHeight), pointAlong(1, lateral, firstHeight),
-    pointAlong(1, lateral, secondHeight), pointAlong(0, lateral, secondHeight),
-    FAR_PLAZA_COLOR, MATERIAL.PAVING, 0.8, 0.9
-  );
+function pushFarCurbFace(vertices, offset, pointAlong, { lateral, facingSign }) {
+  return pushFarVerticalFace(vertices, offset, pointAlong, {
+    lateral, topHeight: FAR_PLAZA_HEIGHT_METERS, bottomHeight: 0, facingSign,
+    surface: { color: FAR_PLAZA_COLOR, material: MATERIAL.PAVING, variant: 0.8, occlusion: 0.9 }
+  });
 }
 
 function pushParallelStreet(vertices, offset, farSide, bandEdge) {
@@ -174,7 +229,7 @@ function pushParallelStreet(vertices, offset, farSide, bandEdge) {
   if (info.isIntersection) return offset;
 
   offset = pushFarPlaza(vertices, offset, farSide, bandEdge, streetInner);
-  offset = pushFarCurbFace(vertices, offset, pointAlong, side * streetInner, FAR_PLAZA_HEIGHT_METERS, 0);
+  offset = pushFarCurbFace(vertices, offset, pointAlong, { lateral: side * streetInner, facingSign: side });
   if (startNode.index % 3 !== 0) {
     offset = pushFarStrip(vertices, offset, pointAlong, { from: PARALLEL_STREET_LAT - 0.12, to: PARALLEL_STREET_LAT + 0.12, side, height: 0.015, color: liveWeatherColor(LIVE_WEATHER_COLOR.stripe), variant: 0.2 });
   }
@@ -225,7 +280,7 @@ function pushFarTowers(vertices, offset, farSide, reach) {
       const centerZ = base[2] + forwardZ * forwardOffset;
       if (isNearOtherRoad(centerX, centerZ, 11, startNode.edge)) continue;
       if (hasLawnFarGround(startNode)) {
-        offset = pushFarHouse(vertices, offset, { center: [centerX, base[1], centerZ], yaw, houseSeed: towerSeed, facadeSeed, facadeTones: info.district.farFacadeTones });
+        offset = pushFarHouse(vertices, offset, { center: [centerX, base[1], centerZ], yaw, houseSeed: towerSeed, facadeSeed, facadeTones: info.architecture.farFacadeTones });
         continue;
       }
       offset = pushFarTower(vertices, offset, {
@@ -233,8 +288,8 @@ function pushFarTowers(vertices, offset, farSide, reach) {
         yaw,
         towerSeed,
         facadeSeed,
-        facadeTones: info.district.farFacadeTones,
-        towerHeight: (18 + Math.pow(towerSeed, 1.3) * (row === 0 ? 52 : 70)) * info.district.farTowerHeightScale
+        facadeTones: info.architecture.farFacadeTones,
+        towerHeight: (18 + Math.pow(towerSeed, 1.3) * (row === 0 ? 52 : 70)) * info.architecture.farTowerHeightScale
       });
     }
   }

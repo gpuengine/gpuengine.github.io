@@ -23,7 +23,7 @@ fn bayerDither4x4(fragCoord : vec2<f32>) -> f32 {
 function buildWorldShaderCode() {
   return `
 struct GlobalUniforms {
-  viewProj : mat4x4<f32>,
+  cameraRelativeViewProj : mat4x4<f32>,
   camPosAndTime : vec4<f32>,
   camForwardAndAspect : vec4<f32>,
   camRightAndFov : vec4<f32>,
@@ -35,16 +35,25 @@ struct GlobalUniforms {
   carPosAndHeading : vec4<f32>,
   carFwdAndSpeed : vec4<f32>,
   skyMidColor : vec4<f32>,
-  lightViewProj : mat4x4<f32>,
+  shadowRelativeLightViewProj : mat4x4<f32>,
   shadowParams : vec4<f32>,
   weatherRoadColor : vec4<f32>,
   weatherShoulderColor : vec4<f32>,
   weatherStripeColor : vec4<f32>,
   weatherWaterColor : vec4<f32>,
   qualityParams : vec4<f32>,
+  shadowOrigin : vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> u : GlobalUniforms;
+
+fn cameraClipPosition(world : vec3<f32>) -> vec4<f32> {
+  return u.cameraRelativeViewProj * vec4<f32>(world - u.camPosAndTime.xyz, 1.0);
+}
+
+fn sunShadowClipPosition(world : vec3<f32>) -> vec4<f32> {
+  return u.shadowRelativeLightViewProj * vec4<f32>(world - u.shadowOrigin.xyz, 1.0);
+}
 @group(0) @binding(6) var sunShadowMap : texture_depth_2d;
 @group(0) @binding(7) var sunShadowSampler : sampler_comparison;
 @group(0) @binding(3) var surfaceAlbedoTex : texture_2d_array<f32>;
@@ -52,6 +61,7 @@ struct GlobalUniforms {
 @group(0) @binding(5) var surfaceSampler : sampler;
 
 const DETAIL_MATERIAL_OFFSET = ${wgslFloat(DETAIL_MATERIAL_OFFSET)};
+const NO_STREET_FRAME_MARKER = ${wgslFloat(NO_STREET_FRAME_MARKER)};
 const ROAD_MARKING_MATERIAL_OFFSET = ${wgslFloat(ROAD_MARKING_MATERIAL_OFFSET)};
 const ROAD_MARKING_FADE_START_METERS = ${wgslFloat(ROAD_MARKING_FADE_START_METERS)};
 const ROAD_MARKING_FADE_END_METERS = ${wgslFloat(ROAD_MARKING_FADE_END_METERS)};
@@ -67,53 +77,147 @@ const SHADOW_DARKEST_VISIBILITY = 0.0;
 const CULLED_CLIP_POSITION = vec4<f32>(0.0, 0.0, 2.0, 1.0);
 const PATTERN_FADE_START = 0.22;
 const PATTERN_FADE_END = 0.65;
-const STONE_MORTAR_COVERAGE = 0.1;
-const ASHLAR_JOINT_COVERAGE = 0.08;
-const ASHLAR_COURSE_HEIGHT_METERS = 0.6;
-const ASHLAR_BLOCK_LENGTH_METERS = 1.2;
-const ASHLAR_JOINT_METERS = 0.028;
-const ASHLAR_ARRIS_METERS = 0.07;
-const PLASTER_PANEL_WIDTH_METERS = 1.2;
-const PLASTER_PANEL_HEIGHT_METERS = 0.6;
-const PLASTER_PANEL_SEAM_METERS = 0.012;
-const PLASTER_PANEL_VARIANT_FLOOR = ${wgslFloat(PLASTER_PANEL_VARIANT_FLOOR)};
+const WEATHER_PATCH_LARGE_PER_METER = 0.16;
+const WEATHER_PATCH_MEDIUM_PER_METER = 0.9;
+const WEATHER_PATCH_SMALL_PER_METER = 3.0;
+const WEATHER_PATCH_WARP_PER_METER = 0.21;
+const WEATHER_PATCH_WARP_METERS = 2.6;
+const WEATHER_PATCH_TINT_PER_METER = 0.37;
+const WEATHER_PATCH_WARM_SHIFT = 0.03;
+const WEATHER_PATCH_COOL_SHIFT = 0.035;
+const WEATHER_PATCH_DARK_SIDE_SHARE = 0.4;
+const RAIN_STAIN_ACROSS_PER_METER = 1.3;
+const RAIN_STAIN_DOWN_PER_METER = 0.07;
+const RAIN_STAIN_DARKENING = 0.05;
+const WALL_PATCH_CONTRAST = 0.24;
+const ASHLAR_PATCH_CONTRAST = 0.18;
+const PLASTER_PATCH_CONTRAST = 0.15;
+const MARBLE_PATCH_CONTRAST = 0.08;
+const PAVEMENT_PATCH_CONTRAST = 0.22;
+const ASPHALT_PATCH_CONTRAST = 0.2;
+const ASPHALT_TYRE_TRACK_DARKENING = 0.3;
+const TYRE_TRACK_HALF_SPACING_METERS = 0.8;
+const TYRE_TRACK_HALF_WIDTH_METERS = 0.4;
+const TYRE_TRACK_STREAKS_PER_METER = vec2<f32>(0.06, 5.0);
+const TYRE_TRACK_FADES_PER_METER = 0.035;
+const TYRE_TRACK_STREAK_METERS = 0.2;
+const STREET_LANE_OFFSET_METERS = ${wgslFloat(LANE_OFFSET)};
+const BOULEVARD_LANE_OFFSET_METERS = ${wgslFloat(BOULEVARD_LANE_OFFSET)};
+const BOULEVARD_HALF_WIDTH_THRESHOLD_METERS = ${wgslFloat(BOULEVARD_HALF_WIDTH_THRESHOLD)};
+const MOTTLE_LARGE_PER_METER = 0.07;
+const MOTTLE_MEDIUM_PER_METER = 0.38;
+const MOTTLE_WARP_PER_METER = 0.12;
+const MOTTLE_WARP_METERS = 4.5;
+const MOTTLE_LARGE_SHARE = 0.65;
+const MOTTLE_MEDIUM_SHARE = 0.35;
+const ASPHALT_FLAT_GLOSS = 0.77;
+const PAVEMENT_FLAT_GLOSS = 0.6;
+const GROUND_PATCH_CONTRAST = 0.3;
+const GRASS_PATCH_CONTRAST = 0.2;
+const GRASS_DRY_PATCHES_PER_METER = 0.22;
+const GRASS_DRY_ONSET = 0.44;
+const GRASS_DRY_FULL = 0.68;
+const FLAT_DETAIL_GRAIN = 0.5;
+const GRASS_STRAW_TINT = vec3<f32>(1.45, 1.02, 0.5);
+const GRASS_STRAW_SHARE = 0.6;
+const GRASS_SUNLIT_TINT = vec3<f32>(1.14, 1.08, 0.78);
+const GRASS_DEEP_TINT = vec3<f32>(0.86, 0.96, 0.92);
+const ROCK_SOIL_DETAIL_SHARE = 0.5;
+const FLAT_LAWN_MIN_NORMAL_Y = 0.9;
+const FULL_LAWN_MIN_NORMAL_Y = 0.97;
+const DRY_FIELD_SOIL_SHARE = 0.06;
+const WALL_RELIEF_STRENGTH = 0.1;
+const PLAYER_CAR_BODY_HALF_SIZE = vec2<f32>(1.02, 2.3);
+const PLAYER_CAR_CABIN_HALF_SIZE = vec2<f32>(0.72, 1.2);
+const PLAYER_CAR_CABIN_CENTER_ALONG_METERS = -0.42;
+const PLAYER_CAR_FOOTPRINT_CORNER_METERS = 0.45;
+const PLAYER_CAR_LOW_BODY_HEIGHT_METERS = 0.3;
+const PLAYER_CAR_HIGH_BODY_HEIGHT_METERS = 0.75;
+const PLAYER_CAR_CABIN_HEIGHT_METERS = 1.15;
+const PLAYER_CAR_SHADOW_PENUMBRA_METERS = vec2<f32>(-0.15, 0.4);
+const PLAYER_CAR_CONTACT_REACH_METERS = 0.55;
+const PLAYER_CAR_CONTACT_DARKEST = 0.35;
+const PLAYER_CAR_CONTACT_SUN_DARKEST = 0.42;
+const PLAYER_CAR_CONTACT_SUN_REACH_METERS = vec2<f32>(-0.2, 0.65);
+const PLAYER_CAR_SHADE_RADIUS_METERS = 14.0;
+const PLAYER_CAR_SHADE_LOWEST_METERS = -1.0;
+const PLAYER_CAR_SHADE_HIGHEST_METERS = 0.5;
+const PLAYER_CAR_SHADE_MIN_NORMAL_Y = 0.3;
+const PLAYER_CAR_MATERIAL_FLOOR = 10.5;
+const SHADOW_MAX_REACH_PER_HEIGHT = 6.0;
+const SHADOW_MIN_SUN_ELEVATION = 0.05;
 const DRY_GRASS_VARIANT_FLOOR = ${wgslFloat(DRY_GRASS_VARIANT_FLOOR)};
 const ROCK_TERRAIN_VARIANT_FLOOR = ${wgslFloat(ROCK_TERRAIN_VARIANT_FLOOR)};
-const PAVING_JOINT_MOSS_STRENGTH = 0.3;
-const OPEN_GROUND_PATTERN_SOFTENING = 0.45;
+const FLAGSTONE_METERS = 1.1;
+const FLAGSTONE_JITTER = 0.85;
+const FLAGSTONE_WARP_PER_METER = 1.1;
+const FLAGSTONE_WARP_CELLS = 0.42;
+const FLAGSTONE_JOINT_HALF_WIDTH_CELLS = 0.018;
+const FLAGSTONE_OUTLINE_WIDTH_CELLS = 0.008;
+const FLAGSTONE_OUTLINE_COLOR = vec3<f32>(0.62, 0.62, 0.59);
+const FLAGSTONE_JOINT_COVERAGE = 0.05;
+const FLAGSTONE_COLOR = vec3<f32>(0.76, 0.76, 0.72);
+const FLAGSTONE_WARM_TINT = vec3<f32>(1.06, 1.0, 0.89);
+const FLAGSTONE_COOL_TINT = vec3<f32>(0.96, 0.99, 1.02);
+const FLAGSTONE_TONE_SPREAD = 0.16;
+const FLAGSTONE_JOINT_COLOR = vec3<f32>(0.66, 0.66, 0.63);
 const PLANK_GAP_COVERAGE = 0.08;
-const AMBIENT_SKY_DESATURATION = 0.3;
+const AMBIENT_SKY_DESATURATION = 0.5;
 const GROUND_BOUNCE_STRENGTH = 0.1;
+const AMBIENT_HORIZON_STRENGTH = 0.7;
+const AMBIENT_ZENITH_STRENGTH = 1.0;
+const AMBIENT_ZENITH_TOP_SHARE = 0.35;
+const STREET_CANYON_BOUNCE_STRENGTH = 0.2;
+const NIGHT_AMBIENT_TINT = vec3<f32>(0.016, 0.02, 0.038);
+const HEADLIGHT_COLOR = vec3<f32>(0.92, 0.96, 1.0);
+const HEADLIGHT_FORWARD_FROM_CAR_METERS = 2.1;
+const HEADLIGHT_HEIGHT_METERS = 0.65;
+const HEADLIGHT_BEAM_DIP = 0.07;
+const HEADLIGHT_INNER_CONE_COSINE = 0.975;
+const HEADLIGHT_OUTER_CONE_COSINE = 0.8;
+const HEADLIGHT_FALLOFF_METERS = 26.0;
+const HEADLIGHT_RANGE_METERS = 80.0;
+const HEADLIGHT_STRENGTH = 3.6;
+const HEADLIGHT_CUTOFF_SLOPE = 0.015;
+const HEADLIGHT_CUTOFF_SOFTNESS = 0.035;
+const HEADLIGHT_ABOVE_CUTOFF_SPILL = 0.1;
+const HEADLIGHT_GRAZING_FLOOR_COSINE = -0.05;
+const HEADLIGHT_GRAZING_FULL_COSINE = 0.3;
 const SURFACE_LAYER_ASPHALT : i32 = ${SURFACE_DETAIL_LAYER.asphalt};
 const SURFACE_LAYER_PAVING : i32 = ${SURFACE_DETAIL_LAYER.paving};
 const SURFACE_LAYER_GROUND : i32 = ${SURFACE_DETAIL_LAYER.ground};
 const SURFACE_LAYER_BARK : i32 = ${SURFACE_DETAIL_LAYER.bark};
-const SURFACE_LAYER_SETTS : i32 = ${SURFACE_DETAIL_LAYER.setts};
-const SURFACE_LAYER_HERRINGBONE : i32 = ${SURFACE_DETAIL_LAYER.herringbone};
 const SURFACE_LAYER_MOSS : i32 = ${SURFACE_DETAIL_LAYER.moss};
 const ASPHALT_TILE_METERS = 4.0;
 const PAVING_TILE_METERS = ${wgslFloat(PAVING_TILE_METERS)};
-const PAVING_SLABS_PER_TILE = 4.0;
 const MOSS_TILE_METERS = ${wgslFloat(MOSS_TILE_METERS)};
-const SETTS_TILE_METERS = ${SETT_TILE_METERS};
-const HERRINGBONE_TILE_METERS = ${HERRINGBONE_TILE_METERS};
 const GROUND_TILE_METERS = 6.0;
 const ASPHALT_RELIEF_STRENGTH = 0.55;
-const PAVING_RELIEF_STRENGTH = 0.6;
-const SETTS_RELIEF_STRENGTH = 0.8;
-const HERRINGBONE_RELIEF_STRENGTH = 0.6;
+const PAVING_RELIEF_STRENGTH = 0.85;
 const PAVED_VARIANT_FLOOR = ${PAVED_VARIANT_FLOOR};
 const PAVING_PATTERN_SLAB_VARIANT = ${PAVING_PATTERN_VARIANT.slab};
-const HERRINGBONE_VARIANT_FLOOR = ${(PAVING_PATTERN_VARIANT.setts + PAVING_PATTERN_VARIANT.herringbone) / 2};
-const SLAB_VARIANT_FLOOR = ${(PAVING_PATTERN_VARIANT.herringbone + PAVING_PATTERN_VARIANT.slab) / 2};
 const PAVEMENT_GRIME_PER_METER = 0.045;
-const PAVEMENT_GRIME_DARKENING = 0.08;
-const LAMP_POOL_DIMMEST = 0.55;
-const LAMP_POOL_VARIATION = 0.3;
-const LAMP_POOL_PATCHES_PER_METER = 0.07;
-const LAMP_SPILL_LIGHT = 0.32;
-const LAMP_POOL_GAIN = 0.9;
-const LAMP_POOL_MAX_LIGHT = 1.5;
+const PAVEMENT_DRY_SPEC_POWER = 10.0;
+const PAVEMENT_DRY_SPEC_STRENGTH = 0.035;
+const PAVEMENT_GRIME_DARKENING = 0.05;
+const LAMP_POOL_PATCHES_PER_METER = 0.11;
+const LAMP_POOL_LIT_PATCH_FLOOR = 0.62;
+const LAMP_POOL_LIT_PATCH_FULL = 0.8;
+const LAMP_POOL_PATCH_PEAK = 0.85;
+const LAMP_POOL_FALLOFF_EXPONENT = 2.5;
+const LAMP_POOL_GAIN = 1.15;
+const LAMP_POOL_MAX_LIGHT = 1.3;
+const LAMP_HEIGHT_FALLOFF_PER_METER = 0.12;
+const LAMP_REACH_HEIGHT_METERS = 14.0;
+const PAVEMENT_LAMP_SHARE = 0.85;
+const PAVEMENT_LAMP_COLOR = vec3<f32>(1.0, 0.94, 0.86);
+const WARM_LAMP_COLOR = vec3<f32>(1.0, 0.80, 0.46);
+const STREET_LAMP_SALT : u32 = ${streetLampSalt()}u;
+const STREET_LAMP_WORKING_THRESHOLD : u32 = ${streetLampWorkingThreshold()}u;
+const WINDOW_LIT_SEED_FLOOR = 0.42;
+const WINDOW_NIGHT_GLOW = 0.5;
+const WINDOW_BUILDING_SPAN_METERS = 12.6;
+const DARK_BUILDING_SHARE = 0.35;
 
 const STREET_FRAME_FLAG_STRIDE = ${wgslFloat(STREET_FRAME_FLAG_STRIDE)};
 const STREET_FLAG_LEFT_SIDEWALK_LAMPS : u32 = ${STREET_FRAME_FLAG.leftSidewalkLamps}u;
@@ -123,24 +227,14 @@ const STREET_BLOCK_SEGMENTS = ${wgslFloat(MANHATTAN_BLOCK_PERIOD)};
 const FIRST_LAMP_SEGMENT_IN_BLOCK = ${wgslFloat(INTERSECTION_LAST_SEGMENT_INDEX + 1)};
 const SIDEWALK_LAMP_SLOT_PERIOD = ${wgslFloat(SIDEWALK_LAMP_SLOT_PERIOD)};
 const SIDEWALK_LAMP_SLOT_PHASE = ${wgslFloat(SIDEWALK_LAMP_SLOT_PHASE)};
-const SIDEWALK_LAMP_HEAD_FROM_CURB_METERS = ${wgslFloat(SIDEWALK_LAMP_POLE_FROM_CURB_METERS - SIDEWALK_LAMP_HEAD_REACH_METERS)};
-const SIDEWALK_LAMP_HEAD_HEIGHT_METERS = ${wgslFloat(SIDEWALK_LAMP_HEAD_HEIGHT_METERS - SIDEWALK_HEIGHT_METERS)};
+const SIDEWALK_LAMP_HEAD_FROM_CURB_METERS = ${wgslFloat(ROAD_SHOULDER_WIDTH_METERS)};
+const SIDEWALK_LAMP_HEAD_HEIGHT_METERS = ${wgslFloat(STREET_LIGHT_POOL_HEIGHT_METERS - SIDEWALK_HEIGHT_METERS)};
 
 const KERB_WIDTH_METERS = ${wgslFloat(CURB_CAP_WIDTH)};
-const KERB_STONE_LENGTH_METERS = 1.05;
+const KERB_EDGE_ROUND_METERS = 0.05;
+const KERB_EDGE_ROUND_TILT = 1.4;
 const SIDEWALK_WIDTH_METERS = ${wgslFloat(ROAD_SHOULDER_WIDTH_METERS)};
-const KERB_MARGIN_OUTER_METERS = 0.62;
-const BUILDING_LINE_STRIP_METERS = 0.36;
-const FURNITURE_PAD_CENTER_FROM_CURB_METERS = ${wgslFloat(SIDEWALK_LAMP_POLE_FROM_CURB_METERS)};
-const FURNITURE_PAD_HALF_SIZE_METERS = 0.68;
-const FURNITURE_PAD_FRAME_METERS = 0.12;
-const PLAZA_PANEL_ALONG_METERS = STREET_SEGMENT_METERS * SIDEWALK_LAMP_SLOT_PERIOD;
-const PLAZA_PANEL_ACROSS_METERS = 6.3;
-const PLAZA_BAND_METERS = 0.45;
-const ZONE_SEAM_METERS = 0.006;
 const KERB_GRANITE_COLOR = vec3<f32>(0.60, 0.59, 0.56);
-const BAND_GRANITE_COLOR = vec3<f32>(0.40, 0.39, 0.38);
-const PAD_SETT_COLOR = vec3<f32>(0.34, 0.33, 0.32);
 const STONE_PAVED_TOP_MIN_NORMAL_Y = 0.7;
 const FLAT_FACE_MIN_NORMAL_Y = 0.95;
 const MIN_STREET_PLANE_JACOBIAN = 1e-14;
@@ -149,7 +243,6 @@ const MOSS_RELIEF_STRENGTH = 0.9;
 const MOSS_ALBEDO_GAIN = 1.05;
 const MOSS_PATCHES_PER_METER = 0.55;
 const KERB_GRIME_DARKENING = 0.14;
-const WALKING_LINE_POLISH = 0.05;
 const GROUND_RELIEF_STRENGTH = 0.7;
 const BARK_RELIEF_STRENGTH = 0.9;
 const SMEARED_SURFACE_GRADIENT_SCALE = 8.0;
@@ -159,7 +252,7 @@ fn sunShadowVisibility(worldPos : vec3<f32>, normal : vec3<f32>) -> f32 {
   if (u.shadowParams.y < 0.5) {
     return 1.0;
   }
-  let lightClip = u.lightViewProj * vec4<f32>(worldPos + normal * u.shadowParams.z, 1.0);
+  let lightClip = sunShadowClipPosition(worldPos + normal * u.shadowParams.z);
   let shadowUV = vec2<f32>(lightClip.x * 0.5 + 0.5, 0.5 - lightClip.y * 0.5);
   let receiverDepth = lightClip.z - SHADOW_DEPTH_BIAS;
   let texel = u.shadowParams.x;
@@ -255,6 +348,7 @@ const SMEAR_EXEMPT_RADIUS_AROUND_CAR_METERS = 3.5;
 const FBM_FIRST_OCTAVE_WEIGHT = 0.5;
 const FBM_FINER_OCTAVES_MEAN = 0.234375;
 const NOISE_MEAN = 0.5;
+const FBM_MEAN = 0.484375;
 
 var<private> motionSmearedSurface : bool = false;
 
@@ -290,7 +384,20 @@ fn surfacePattern(p : vec2<f32>) -> f32 {
 }
 
 fn streetLampPoolStrength(groundPosition : vec2<f32>) -> f32 {
-  return LAMP_POOL_DIMMEST + LAMP_POOL_VARIATION * valueNoise(groundPosition * LAMP_POOL_PATCHES_PER_METER + vec2<f32>(53.1, 17.9));
+  let patchNoise = valueNoise(groundPosition * LAMP_POOL_PATCHES_PER_METER + vec2<f32>(53.1, 17.9));
+  return smoothstep(LAMP_POOL_LIT_PATCH_FLOOR, LAMP_POOL_LIT_PATCH_FULL, patchNoise) * LAMP_POOL_PATCH_PEAK;
+}
+
+fn isStreetLampWorking(segmentIndex : f32, side : f32) -> bool {
+  let sideCode = select(2u, 1u, side < 0.0);
+  var hash = (bitcast<u32>(i32(round(segmentIndex))) * 0x9E3779B1u) ^ (sideCode * 0x85EBCA77u) ^ STREET_LAMP_SALT;
+  hash = (hash ^ (hash >> 15u)) * 0x2C1B3C6Du;
+  hash = hash ^ (hash >> 12u);
+  return (hash >> 8u) < STREET_LAMP_WORKING_THRESHOLD;
+}
+
+fn headlightActivity(nightFactor : f32, weatherWetness : f32) -> f32 {
+  return saturate(nightFactor * 1.2 + weatherWetness * 0.4 - 0.2);
 }
 
 struct PavementPattern {
@@ -303,13 +410,146 @@ fn pavementPatternForVariant(variant : f32) -> PavementPattern {
   if (variant < PAVED_VARIANT_FLOOR) {
     return PavementPattern(SURFACE_LAYER_ASPHALT, ASPHALT_TILE_METERS, ASPHALT_RELIEF_STRENGTH);
   }
-  if (variant < HERRINGBONE_VARIANT_FLOOR) {
-    return PavementPattern(SURFACE_LAYER_SETTS, SETTS_TILE_METERS, SETTS_RELIEF_STRENGTH);
-  }
-  if (variant < SLAB_VARIANT_FLOOR) {
-    return PavementPattern(SURFACE_LAYER_HERRINGBONE, HERRINGBONE_TILE_METERS, HERRINGBONE_RELIEF_STRENGTH);
-  }
   return PavementPattern(SURFACE_LAYER_PAVING, PAVING_TILE_METERS, PAVING_RELIEF_STRENGTH);
+}
+
+struct PlayerCarShade {
+  sun : f32,
+  ambient : f32,
+};
+
+fn roundedFootprintDistance(localMeters : vec2<f32>, halfSize : vec2<f32>, cornerMeters : f32) -> f32 {
+  let corner = abs(localMeters) - halfSize + cornerMeters;
+  return length(max(corner, vec2<f32>(0.0))) + min(max(corner.x, corner.y), 0.0) - cornerMeters;
+}
+
+fn toPlayerCarFrame(offsetMeters : vec2<f32>) -> vec2<f32> {
+  let forward = u.carFwdAndSpeed.xz / max(length(u.carFwdAndSpeed.xz), 1e-4);
+  return vec2<f32>(dot(offsetMeters, vec2<f32>(forward.y, -forward.x)), dot(offsetMeters, forward));
+}
+
+fn playerCarOccluderDistance(offsetMeters : vec2<f32>, shiftPerMeterUp : vec2<f32>, heightAboveRoad : f32) -> f32 {
+  let lowBody = toPlayerCarFrame(offsetMeters + shiftPerMeterUp * (PLAYER_CAR_LOW_BODY_HEIGHT_METERS - heightAboveRoad));
+  let highBody = toPlayerCarFrame(offsetMeters + shiftPerMeterUp * (PLAYER_CAR_HIGH_BODY_HEIGHT_METERS - heightAboveRoad));
+  let cabin = toPlayerCarFrame(offsetMeters + shiftPerMeterUp * (PLAYER_CAR_CABIN_HEIGHT_METERS - heightAboveRoad)) - vec2<f32>(0.0, PLAYER_CAR_CABIN_CENTER_ALONG_METERS);
+  let bodyDistance = min(
+    roundedFootprintDistance(lowBody, PLAYER_CAR_BODY_HALF_SIZE, PLAYER_CAR_FOOTPRINT_CORNER_METERS),
+    roundedFootprintDistance(highBody, PLAYER_CAR_BODY_HALF_SIZE, PLAYER_CAR_FOOTPRINT_CORNER_METERS)
+  );
+  return min(bodyDistance, roundedFootprintDistance(cabin, PLAYER_CAR_CABIN_HALF_SIZE, PLAYER_CAR_FOOTPRINT_CORNER_METERS));
+}
+
+fn playerCarSunShadow(offsetMeters : vec2<f32>, heightAboveRoad : f32) -> f32 {
+  let towardSun = normalize(u.sunDirAndIntensity.xyz);
+  if (u.shadowParams.y < 0.5 || towardSun.y < SHADOW_MIN_SUN_ELEVATION) {
+    return 1.0;
+  }
+  var shiftPerMeterUp = towardSun.xz / towardSun.y;
+  let shiftLength = length(shiftPerMeterUp);
+  if (shiftLength > SHADOW_MAX_REACH_PER_HEIGHT) {
+    shiftPerMeterUp *= SHADOW_MAX_REACH_PER_HEIGHT / shiftLength;
+  }
+  let occluderDistance = playerCarOccluderDistance(offsetMeters, shiftPerMeterUp, heightAboveRoad);
+  let shadow = smoothstep(PLAYER_CAR_SHADOW_PENUMBRA_METERS.y, PLAYER_CAR_SHADOW_PENUMBRA_METERS.x, occluderDistance);
+  return 1.0 - shadow * u.shadowParams.w;
+}
+
+fn playerCarShadeAt(worldPos : vec3<f32>, normal : vec3<f32>, matType : f32) -> PlayerCarShade {
+  let unshaded = PlayerCarShade(1.0, 1.0);
+  let heightAboveRoad = worldPos.y - u.carPosAndHeading.y;
+  let offsetMeters = worldPos.xz - u.carPosAndHeading.xz;
+  let isCarBody = matType > PLAYER_CAR_MATERIAL_FLOOR;
+  let isOutsideReach = dot(offsetMeters, offsetMeters) > PLAYER_CAR_SHADE_RADIUS_METERS * PLAYER_CAR_SHADE_RADIUS_METERS;
+  let isOffGround = normal.y < PLAYER_CAR_SHADE_MIN_NORMAL_Y || heightAboveRoad < PLAYER_CAR_SHADE_LOWEST_METERS || heightAboveRoad > PLAYER_CAR_SHADE_HIGHEST_METERS;
+  if (isCarBody || isOutsideReach || isOffGround) {
+    return unshaded;
+  }
+  let footprintDistance = roundedFootprintDistance(toPlayerCarFrame(offsetMeters), PLAYER_CAR_BODY_HALF_SIZE, PLAYER_CAR_FOOTPRINT_CORNER_METERS);
+  let contact = smoothstep(PLAYER_CAR_CONTACT_REACH_METERS, -PLAYER_CAR_CONTACT_REACH_METERS, footprintDistance);
+  let ambientShade = 1.0 - contact * (1.0 - PLAYER_CAR_CONTACT_DARKEST);
+  let tightContact = smoothstep(PLAYER_CAR_CONTACT_SUN_REACH_METERS.y, PLAYER_CAR_CONTACT_SUN_REACH_METERS.x, footprintDistance);
+  let contactSunShade = 1.0 - tightContact * (1.0 - PLAYER_CAR_CONTACT_SUN_DARKEST);
+  return PlayerCarShade(playerCarSunShadow(offsetMeters, heightAboveRoad) * contactSunShade, ambientShade);
+}
+
+struct WeatheringInput {
+  coordinates : vec2<f32>,
+  pixelFootprintMeters : f32,
+  contrast : f32,
+};
+
+fn weatheredPatchTone(input : WeatheringInput) -> vec3<f32> {
+  let warpSample = input.coordinates * WEATHER_PATCH_WARP_PER_METER;
+  let warp = vec2<f32>(valueNoise(warpSample + vec2<f32>(3.7, 1.9)), valueNoise(warpSample + vec2<f32>(8.3, 5.1))) - 0.5;
+  let warped = input.coordinates + warp * WEATHER_PATCH_WARP_METERS;
+  let largePatches = smoothstep(0.2, 0.8, surfacePattern(warped * WEATHER_PATCH_LARGE_PER_METER));
+  let mediumPatches = smoothstep(0.2, 0.8, surfacePattern(warped * WEATHER_PATCH_MEDIUM_PER_METER + vec2<f32>(19.1, 7.3)));
+  let mediumVisibility = patternVisibility(input.pixelFootprintMeters, 1.0 / WEATHER_PATCH_MEDIUM_PER_METER);
+  let smallVisibility = patternVisibility(input.pixelFootprintMeters, 1.0 / WEATHER_PATCH_SMALL_PER_METER);
+  let smallPatches = mix(NOISE_MEAN, surfaceGrain(warped * WEATHER_PATCH_SMALL_PER_METER + vec2<f32>(5.3, 23.9)), smallVisibility);
+  let blotches = largePatches * 0.5 + mix(0.5, mediumPatches, mediumVisibility) * 0.38 + smallPatches * 0.12;
+  let warmth = valueNoise(warped * WEATHER_PATCH_TINT_PER_METER + vec2<f32>(41.0, 13.0)) - 0.5;
+  let tint = vec3<f32>(1.0 + warmth * WEATHER_PATCH_WARM_SHIFT, 1.0, 1.0 - warmth * WEATHER_PATCH_COOL_SHIFT);
+  let deviation = blotches - 0.5;
+  let leanTowardLight = select(deviation * WEATHER_PATCH_DARK_SIDE_SHARE, deviation, deviation > 0.0);
+  return tint * (1.0 + leanTowardLight * input.contrast);
+}
+
+fn meanderingCoordinates(coordinates : vec2<f32>) -> vec2<f32> {
+  let warpSample = coordinates * MOTTLE_WARP_PER_METER;
+  let warp = vec2<f32>(valueNoise(warpSample + vec2<f32>(3.7, 1.9)), valueNoise(warpSample + vec2<f32>(8.3, 5.1))) - NOISE_MEAN;
+  return coordinates + warp * MOTTLE_WARP_METERS;
+}
+
+fn mottledTone(input : WeatheringInput) -> f32 {
+  let meandering = meanderingCoordinates(input.coordinates);
+  let large = surfacePattern(meandering * MOTTLE_LARGE_PER_METER);
+  let mediumVisibility = patternVisibility(input.pixelFootprintMeters, 1.0 / MOTTLE_MEDIUM_PER_METER);
+  let medium = mix(FBM_MEAN, surfacePattern(meandering * MOTTLE_MEDIUM_PER_METER + vec2<f32>(19.1, 7.3)), mediumVisibility);
+  let deviation = (large - FBM_MEAN) * MOTTLE_LARGE_SHARE + (medium - FBM_MEAN) * MOTTLE_MEDIUM_SHARE;
+  return 1.0 + deviation * 2.0 * input.contrast;
+}
+
+fn grassPatchColor(baseColor : vec3<f32>, coordinates : vec2<f32>, pixelFootprintMeters : f32) -> vec3<f32> {
+  let tone = mottledTone(WeatheringInput(coordinates, pixelFootprintMeters, GRASS_PATCH_CONTRAST));
+  let lightness = tone - 1.0;
+  let shadeTint = mix(vec3<f32>(1.0), select(GRASS_DEEP_TINT, GRASS_SUNLIT_TINT, lightness > 0.0), min(abs(lightness) / GRASS_PATCH_CONTRAST, 1.0));
+  let healthy = baseColor * tone * shadeTint;
+  let dryField = surfacePattern(meanderingCoordinates(coordinates + vec2<f32>(41.3, 17.6)) * GRASS_DRY_PATCHES_PER_METER);
+  let dryness = smoothstep(GRASS_DRY_ONSET, GRASS_DRY_FULL, dryField);
+  return mix(healthy, healthy * GRASS_STRAW_TINT, dryness * GRASS_STRAW_SHARE);
+}
+
+fn tyreTrackWear(frame : StreetFrame, pixelFootprintMeters : f32) -> f32 {
+  if (!frame.hasFrame) {
+    return 0.0;
+  }
+  let isBoulevard = frame.curbLateralMeters > BOULEVARD_HALF_WIDTH_THRESHOLD_METERS;
+  let laneCenterMeters = select(STREET_LANE_OFFSET_METERS, BOULEVARD_LANE_OFFSET_METERS, isBoulevard);
+  let fromLaneCenterMeters = abs(abs(frame.lateralMeters) - laneCenterMeters);
+  let fromWheelPathMeters = abs(fromLaneCenterMeters - TYRE_TRACK_HALF_SPACING_METERS);
+  let band = 1.0 - smoothstep(TYRE_TRACK_HALF_WIDTH_METERS * 0.25, TYRE_TRACK_HALF_WIDTH_METERS, fromWheelPathMeters);
+  let streakSample = vec2<f32>(frame.alongMeters, frame.lateralMeters) * TYRE_TRACK_STREAKS_PER_METER;
+  let streaks = mix(NOISE_MEAN, surfaceGrain(streakSample), patternVisibility(pixelFootprintMeters, TYRE_TRACK_STREAK_METERS));
+  let intermittence = valueNoise(vec2<f32>(frame.alongMeters * TYRE_TRACK_FADES_PER_METER, frame.lateralMeters * 0.1) + vec2<f32>(61.2, 3.4));
+  return band * (0.5 + streaks) * (0.4 + intermittence * 0.6);
+}
+
+fn rainStainShade(faceCoordinates : vec2<f32>) -> f32 {
+  let stainSample = vec2<f32>(faceCoordinates.x * RAIN_STAIN_ACROSS_PER_METER, faceCoordinates.y * RAIN_STAIN_DOWN_PER_METER);
+  let stain = smoothstep(0.55, 0.85, surfaceGrain(stainSample + vec2<f32>(61.7, 2.9)));
+  return 1.0 - stain * RAIN_STAIN_DARKENING;
+}
+
+fn weatheredWallColor(baseColor : vec3<f32>, faceCoordinates : vec2<f32>, pixelFootprintMeters : f32, contrast : f32) -> vec3<f32> {
+  let patches = weatheredPatchTone(WeatheringInput(faceCoordinates, pixelFootprintMeters, contrast));
+  return baseColor * patches * rainStainShade(faceCoordinates);
+}
+
+fn weatheredWallNormal(normal : vec3<f32>, faceCoordinates : vec2<f32>, pixelFootprintMeters : f32) -> vec3<f32> {
+  let undulation = mix(NOISE_MEAN, surfaceGrain(faceCoordinates * WEATHER_PATCH_SMALL_PER_METER * 1.7), patternVisibility(pixelFootprintMeters, 0.25));
+  let bump = (undulation - NOISE_MEAN) * WALL_RELIEF_STRENGTH;
+  return normalize(normal + vec3<f32>(bump, bump * 0.5, -bump));
 }
 
 fn pavementGrime(groundPosition : vec2<f32>) -> vec3<f32> {
@@ -346,7 +586,7 @@ fn positiveModulo(value : f32, period : f32) -> f32 {
 
 fn lampGroundIrradiance(planarDistanceSquared : f32, headHeightMeters : f32) -> f32 {
   let heightSquared = headHeightMeters * headHeightMeters;
-  return pow(heightSquared / (heightSquared + planarDistanceSquared), 1.5);
+  return pow(heightSquared / (heightSquared + planarDistanceSquared), LAMP_POOL_FALLOFF_EXPONENT);
 }
 
 fn hasSidewalkLampAt(segmentIndex : f32) -> bool {
@@ -356,10 +596,34 @@ fn hasSidewalkLampAt(segmentIndex : f32) -> bool {
 
 fn ambientLight(normal : vec3<f32>) -> vec3<f32> {
   let skyFacing = normal.y * 0.5 + 0.5;
-  let sky = mix(u.skyHorizonColor.rgb * 0.44, u.skyTopColor.rgb * 0.68, skyFacing);
+  let zenith = mix(u.skyMidColor.rgb, u.skyTopColor.rgb, AMBIENT_ZENITH_TOP_SHARE);
+  let sky = mix(u.skyHorizonColor.rgb * AMBIENT_HORIZON_STRENGTH, zenith * AMBIENT_ZENITH_STRENGTH, skyFacing);
   let neutralSky = mix(sky, vec3<f32>(dot(sky, vec3<f32>(0.299, 0.587, 0.114))), AMBIENT_SKY_DESATURATION);
-  let groundBounce = u.sunColorAndNight.rgb * u.sunDirAndIntensity.w * GROUND_BOUNCE_STRENGTH * (1.0 - skyFacing);
-  return neutralSky + groundBounce + vec3<f32>(0.045, 0.055, 0.095) * u.sunColorAndNight.w;
+  let sunlight = u.sunColorAndNight.rgb * u.sunDirAndIntensity.w;
+  let groundBounce = sunlight * GROUND_BOUNCE_STRENGTH * (1.0 - skyFacing);
+  let canyonBounce = sunlight * STREET_CANYON_BOUNCE_STRENGTH * (1.0 - u.sunColorAndNight.w);
+  return neutralSky + groundBounce + canyonBounce + NIGHT_AMBIENT_TINT * u.sunColorAndNight.w;
+}
+
+fn playerHeadlightLight(worldPos : vec3<f32>, normal : vec3<f32>) -> f32 {
+  let forward = normalize(vec3<f32>(u.carFwdAndSpeed.x, 0.0, u.carFwdAndSpeed.z));
+  let lampOrigin = u.carPosAndHeading.xyz + forward * HEADLIGHT_FORWARD_FROM_CAR_METERS + vec3<f32>(0.0, HEADLIGHT_HEIGHT_METERS, 0.0);
+  let toSurface = worldPos - lampOrigin;
+  let distanceMeters = max(length(toSurface), 0.001);
+  let direction = toSurface / distanceMeters;
+  let beamAxis = normalize(forward - vec3<f32>(0.0, HEADLIGHT_BEAM_DIP, 0.0));
+  let cone = smoothstep(HEADLIGHT_OUTER_CONE_COSINE, HEADLIGHT_INNER_CONE_COSINE, dot(direction, beamAxis));
+  let facing = smoothstep(HEADLIGHT_GRAZING_FLOOR_COSINE, HEADLIGHT_GRAZING_FULL_COSINE, dot(normal, -direction));
+  let falloff = 1.0 / (1.0 + (distanceMeters * distanceMeters) / (HEADLIGHT_FALLOFF_METERS * HEADLIGHT_FALLOFF_METERS));
+  let rangeFade = smoothstep(HEADLIGHT_RANGE_METERS, HEADLIGHT_RANGE_METERS * 0.6, distanceMeters);
+  let belowCutoff = smoothstep(HEADLIGHT_CUTOFF_SOFTNESS, -HEADLIGHT_CUTOFF_SOFTNESS, direction.y - HEADLIGHT_CUTOFF_SLOPE);
+  let cutoff = mix(HEADLIGHT_ABOVE_CUTOFF_SPILL, 1.0, belowCutoff);
+  return cone * facing * falloff * rangeFade * cutoff * HEADLIGHT_STRENGTH;
+}
+
+fn isOnBuiltUpSide(frame : StreetFrame) -> bool {
+  let sideFlag = select(STREET_FLAG_RIGHT_SIDEWALK_LAMPS, STREET_FLAG_LEFT_SIDEWALK_LAMPS, frame.lateralMeters < 0.0);
+  return hasStreetFlag(frame, sideFlag);
 }
 
 fn sidewalkLampIrradiance(frame : StreetFrame) -> f32 {
@@ -373,11 +637,11 @@ fn sidewalkLampIrradiance(frame : StreetFrame) -> f32 {
       continue;
     }
     let alongGap = frame.alongMeters - slot * STREET_SEGMENT_METERS;
-    if (hasStreetFlag(frame, STREET_FLAG_LEFT_SIDEWALK_LAMPS)) {
+    if (hasStreetFlag(frame, STREET_FLAG_LEFT_SIDEWALK_LAMPS) && isStreetLampWorking(slot, -1.0)) {
       let lateralGap = frame.lateralMeters + headLateral;
       irradiance += lampGroundIrradiance(alongGap * alongGap + lateralGap * lateralGap, SIDEWALK_LAMP_HEAD_HEIGHT_METERS);
     }
-    if (hasStreetFlag(frame, STREET_FLAG_RIGHT_SIDEWALK_LAMPS)) {
+    if (hasStreetFlag(frame, STREET_FLAG_RIGHT_SIDEWALK_LAMPS) && isStreetLampWorking(slot, 1.0)) {
       let lateralGap = frame.lateralMeters - headLateral;
       irradiance += lampGroundIrradiance(alongGap * alongGap + lateralGap * lateralGap, SIDEWALK_LAMP_HEAD_HEIGHT_METERS);
     }
@@ -385,12 +649,20 @@ fn sidewalkLampIrradiance(frame : StreetFrame) -> f32 {
   return irradiance;
 }
 
+fn buildingHasLightsOn(frame : StreetFrame, horizontalCoordinate : f32) -> bool {
+  var buildingKey = vec2<f32>(floor(horizontalCoordinate / WINDOW_BUILDING_SPAN_METERS), 0.0);
+  if (frame.hasFrame) {
+    buildingKey = vec2<f32>(floor(frame.alongMeters / WINDOW_BUILDING_SPAN_METERS), sign(frame.lateralMeters));
+  }
+  return hash21(buildingKey + vec2<f32>(17.3, 41.9)) > DARK_BUILDING_SHARE;
+}
+
 fn streetLampLight(frame : StreetFrame, groundPosition : vec2<f32>) -> f32 {
   if (!frame.hasFrame) {
     return streetLampPoolStrength(groundPosition);
   }
   let pool = sidewalkLampIrradiance(frame);
-  return min(LAMP_SPILL_LIGHT + pool * LAMP_POOL_GAIN, LAMP_POOL_MAX_LIGHT);
+  return min(pool * LAMP_POOL_GAIN, LAMP_POOL_MAX_LIGHT);
 }
 
 struct StreetPlane {
@@ -415,117 +687,90 @@ fn streetPlaneAt(frame : StreetFrame, worldDx : vec3<f32>, worldDy : vec3<f32>, 
 struct PavementZone {
   layer : i32,
   localMeters : vec2<f32>,
-  runsAcrossStreet : bool,
   tileMeters : f32,
   reliefStrength : f32,
   stoneColor : vec3<f32>,
-  metersToZoneEdge : f32,
-  isWalkingField : bool,
 };
 
 fn kerbZone(along : f32, across : f32) -> PavementZone {
-  let kerbTileMeters = KERB_STONE_LENGTH_METERS * PAVING_SLABS_PER_TILE;
-  let centeredInSlab = across + (KERB_STONE_LENGTH_METERS - KERB_WIDTH_METERS) * 0.5;
-  return PavementZone(SURFACE_LAYER_PAVING, vec2<f32>(along, centeredInSlab), false, kerbTileMeters, PAVING_RELIEF_STRENGTH, KERB_GRANITE_COLOR, min(abs(across), KERB_WIDTH_METERS - across), false);
+  return PavementZone(SURFACE_LAYER_PAVING, vec2<f32>(along, across), PAVING_TILE_METERS, PAVING_RELIEF_STRENGTH, KERB_GRANITE_COLOR);
 }
 
-fn graniteStripZone(along : f32, acrossInStrip : f32, stripWidth : f32, color : vec3<f32>) -> PavementZone {
-  let stripTileMeters = KERB_STONE_LENGTH_METERS * PAVING_SLABS_PER_TILE;
-  let centeredInSlab = acrossInStrip + (KERB_STONE_LENGTH_METERS - stripWidth) * 0.5;
-  return PavementZone(SURFACE_LAYER_PAVING, vec2<f32>(along, centeredInSlab), false, stripTileMeters, PAVING_RELIEF_STRENGTH, color, min(acrossInStrip, stripWidth - acrossInStrip), false);
+fn fieldZone(localMeters : vec2<f32>, field : PavementPattern, fieldColor : vec3<f32>) -> PavementZone {
+  return PavementZone(field.layer, localMeters, field.tileMeters, field.reliefStrength, fieldColor);
 }
 
-fn settsZone(localMeters : vec2<f32>, runsAcrossStreet : bool, color : vec3<f32>, metersToZoneEdge : f32) -> PavementZone {
-  return PavementZone(SURFACE_LAYER_SETTS, localMeters, runsAcrossStreet, SETTS_TILE_METERS, SETTS_RELIEF_STRENGTH, color, metersToZoneEdge, false);
-}
-
-fn fieldZone(localMeters : vec2<f32>, field : PavementPattern, fieldColor : vec3<f32>, metersToZoneEdge : f32) -> PavementZone {
-  return PavementZone(field.layer, localMeters, false, field.tileMeters, field.reliefStrength, fieldColor, metersToZoneEdge, true);
-}
-
-fn hasLampPadAt(frame : StreetFrame, segmentIndex : f32) -> bool {
-  let isLampSlot = positiveModulo(segmentIndex - SIDEWALK_LAMP_SLOT_PHASE, SIDEWALK_LAMP_SLOT_PERIOD) < 0.5;
-  if (!isLampSlot || !hasSidewalkLampAt(segmentIndex)) {
-    return false;
-  }
-  let sideLampFlag = select(STREET_FLAG_RIGHT_SIDEWALK_LAMPS, STREET_FLAG_LEFT_SIDEWALK_LAMPS, frame.lateralMeters < 0.0);
-  return hasStreetFlag(frame, sideLampFlag);
-}
-
-fn sidewalkZoneAt(frame : StreetFrame, along : f32, across : f32, field : PavementPattern, fieldColor : vec3<f32>) -> PavementZone {
-  let nearestSegmentIndex = round(along / STREET_SEGMENT_METERS);
-  let padOffset = vec2<f32>(along - nearestSegmentIndex * STREET_SEGMENT_METERS, across - FURNITURE_PAD_CENTER_FROM_CURB_METERS);
-  let hasPad = hasLampPadAt(frame, nearestSegmentIndex);
-  let padDistance = select(FURNITURE_PAD_HALF_SIZE_METERS + SIDEWALK_WIDTH_METERS, max(abs(padOffset.x), abs(padOffset.y)), hasPad);
-  let padInnerHalf = FURNITURE_PAD_HALF_SIZE_METERS - FURNITURE_PAD_FRAME_METERS;
-  if (padDistance < FURNITURE_PAD_HALF_SIZE_METERS) {
-    if (padDistance > padInnerHalf) {
-      let frameEdge = min(FURNITURE_PAD_HALF_SIZE_METERS - padDistance, padDistance - padInnerHalf);
-      let runsAcross = abs(padOffset.x) > abs(padOffset.y);
-      let frameAlong = select(padOffset.x, padOffset.y, runsAcross);
-      let frameAcross = padDistance - padInnerHalf;
-      let frameZone = graniteStripZone(frameAlong, frameAcross, FURNITURE_PAD_FRAME_METERS, KERB_GRANITE_COLOR);
-      return PavementZone(frameZone.layer, frameZone.localMeters, runsAcross, frameZone.tileMeters, frameZone.reliefStrength, frameZone.stoneColor, frameEdge, false);
-    }
-    return settsZone(padOffset + vec2<f32>(padInnerHalf), false, PAD_SETT_COLOR, padInnerHalf - padDistance);
-  }
-  if (across < KERB_MARGIN_OUTER_METERS) {
-    let marginWidth = KERB_MARGIN_OUTER_METERS - KERB_WIDTH_METERS;
-    let acrossInMargin = across - KERB_WIDTH_METERS;
-    return settsZone(vec2<f32>(along, acrossInMargin), false, BAND_GRANITE_COLOR, min(acrossInMargin, marginWidth - acrossInMargin));
-  }
-  let buildingStripStart = SIDEWALK_WIDTH_METERS - BUILDING_LINE_STRIP_METERS;
-  if (across > buildingStripStart) {
-    return graniteStripZone(along, across - buildingStripStart, BUILDING_LINE_STRIP_METERS, BAND_GRANITE_COLOR);
-  }
-  let padClearance = padDistance - FURNITURE_PAD_HALF_SIZE_METERS;
-  let fieldEdge = min(min(across - KERB_MARGIN_OUTER_METERS, buildingStripStart - across), padClearance);
-  return fieldZone(vec2<f32>(along, across - KERB_MARGIN_OUTER_METERS), field, fieldColor, fieldEdge);
-}
-
-fn plazaZoneAt(along : f32, across : f32, field : PavementPattern, fieldColor : vec3<f32>) -> PavementZone {
-  let lampAlignedAlong = along - SIDEWALK_LAMP_SLOT_PHASE * STREET_SEGMENT_METERS;
-  let acrossInPlaza = across - SIDEWALK_WIDTH_METERS;
-  let localAlong = positiveModulo(lampAlignedAlong, PLAZA_PANEL_ALONG_METERS);
-  let localAcross = positiveModulo(acrossInPlaza, PLAZA_PANEL_ACROSS_METERS);
-  let alongBandDistance = min(localAlong, PLAZA_PANEL_ALONG_METERS - localAlong);
-  let acrossBandDistance = min(localAcross, PLAZA_PANEL_ACROSS_METERS - localAcross);
-  let halfBand = PLAZA_BAND_METERS * 0.5;
-  if (alongBandDistance < halfBand) {
-    return settsZone(vec2<f32>(acrossInPlaza, alongBandDistance + halfBand), true, BAND_GRANITE_COLOR, halfBand - alongBandDistance);
-  }
-  if (acrossBandDistance < halfBand) {
-    return settsZone(vec2<f32>(along, acrossBandDistance + halfBand), false, BAND_GRANITE_COLOR, halfBand - acrossBandDistance);
-  }
-  let panelInterior = vec2<f32>(localAlong - halfBand, localAcross - halfBand);
-  return fieldZone(panelInterior, field, fieldColor, min(alongBandDistance, acrossBandDistance) - halfBand);
-}
-
-fn pavementZoneAt(frame : StreetFrame, plane : StreetPlane, field : PavementPattern, fieldColor : vec3<f32>) -> PavementZone {
-  let along = plane.coordinates.x;
+fn pavementZoneAt(plane : StreetPlane, field : PavementPattern, fieldColor : vec3<f32>) -> PavementZone {
   let across = plane.coordinates.y;
-  if (across < 0.0) {
-    return fieldZone(plane.coordinates, field, fieldColor, 1.0);
+  if (across >= 0.0 && across < KERB_WIDTH_METERS) {
+    return kerbZone(plane.coordinates.x, across);
   }
-  if (across < KERB_WIDTH_METERS) {
-    return kerbZone(along, across);
-  }
-  if (across < SIDEWALK_WIDTH_METERS) {
-    return sidewalkZoneAt(frame, along, across, field, fieldColor);
-  }
-  return plazaZoneAt(along, across, field, fieldColor);
+  return fieldZone(plane.coordinates, field, fieldColor);
 }
 
 fn projectPavementZone(zone : PavementZone, plane : StreetPlane) -> SurfaceProjection {
   let inverseTile = 1.0 / zone.tileMeters;
-  if (zone.runsAcrossStreet) {
-    return SurfaceProjection(zone.localMeters * inverseTile, plane.coordinatesDx.yx * inverseTile, plane.coordinatesDy.yx * inverseTile, plane.acrossAxis, plane.alongAxis);
-  }
   return SurfaceProjection(zone.localMeters * inverseTile, plane.coordinatesDx * inverseTile, plane.coordinatesDy * inverseTile, plane.alongAxis, plane.acrossAxis);
 }
 
-fn jointMossPresence(detail : SurfaceDetail) -> f32 {
-  return smoothstep(0.015, 0.07, detail.albedo.g - max(detail.albedo.r, detail.albedo.b));
+struct FlagstoneCell {
+  borderDistance : f32,
+  stoneId : f32,
+};
+
+fn flagstoneJitter(cell : vec2<f32>) -> vec2<f32> {
+  return vec2<f32>(hash21(cell), hash21(cell + vec2<f32>(37.1, 91.7))) * FLAGSTONE_JITTER;
+}
+
+fn nearestFlagstone(cellCoordinates : vec2<f32>) -> FlagstoneCell {
+  let cell = floor(cellCoordinates);
+  let local = cellCoordinates - cell;
+  var nearestOffset = vec2<f32>(0.0);
+  var nearestToCenter = vec2<f32>(8.0);
+  var nearestDistanceSquared = 64.0;
+  for (var offsetY = -1; offsetY <= 1; offsetY++) {
+    for (var offsetX = -1; offsetX <= 1; offsetX++) {
+      let offset = vec2<f32>(f32(offsetX), f32(offsetY));
+      let toCenter = offset + flagstoneJitter(cell + offset) - local;
+      let distanceSquared = dot(toCenter, toCenter);
+      if (distanceSquared < nearestDistanceSquared) {
+        nearestDistanceSquared = distanceSquared;
+        nearestToCenter = toCenter;
+        nearestOffset = offset;
+      }
+    }
+  }
+  var borderDistance = 8.0;
+  for (var offsetY = -2; offsetY <= 2; offsetY++) {
+    for (var offsetX = -2; offsetX <= 2; offsetX++) {
+      let offset = nearestOffset + vec2<f32>(f32(offsetX), f32(offsetY));
+      let toCenter = offset + flagstoneJitter(cell + offset) - local;
+      let between = toCenter - nearestToCenter;
+      if (dot(between, between) > 1e-5) {
+        borderDistance = min(borderDistance, dot(0.5 * (nearestToCenter + toCenter), normalize(between)));
+      }
+    }
+  }
+  return FlagstoneCell(borderDistance, hash21(cell + nearestOffset + vec2<f32>(5.3, 17.9)));
+}
+
+fn flagstoneColor(groundMeters : vec2<f32>, pixelFootprintMeters : f32) -> vec3<f32> {
+  let averageColor = mix(FLAGSTONE_COLOR, FLAGSTONE_JOINT_COLOR, FLAGSTONE_JOINT_COVERAGE);
+  let visibility = patternVisibility(pixelFootprintMeters, FLAGSTONE_METERS);
+  if (visibility <= 0.0) {
+    return averageColor;
+  }
+  let warpSample = groundMeters * FLAGSTONE_WARP_PER_METER;
+  let warp = vec2<f32>(valueNoise(warpSample + vec2<f32>(13.1, 7.7)), valueNoise(warpSample + vec2<f32>(2.9, 41.3))) - NOISE_MEAN;
+  let stone = nearestFlagstone(groundMeters / FLAGSTONE_METERS + warp * FLAGSTONE_WARP_CELLS);
+  let pixelCells = pixelFootprintMeters / FLAGSTONE_METERS;
+  let joint = 1.0 - smoothstep(FLAGSTONE_JOINT_HALF_WIDTH_CELLS - pixelCells, FLAGSTONE_JOINT_HALF_WIDTH_CELLS + pixelCells, stone.borderDistance);
+  let outlineDistance = abs(stone.borderDistance - FLAGSTONE_JOINT_HALF_WIDTH_CELLS);
+  let outline = 1.0 - smoothstep(FLAGSTONE_OUTLINE_WIDTH_CELLS - pixelCells, FLAGSTONE_OUTLINE_WIDTH_CELLS + pixelCells, outlineDistance);
+  let tint = mix(FLAGSTONE_COOL_TINT, FLAGSTONE_WARM_TINT, fract(stone.stoneId * 7.31));
+  let stoneColor = FLAGSTONE_COLOR * tint * (1.0 + (stone.stoneId - NOISE_MEAN) * FLAGSTONE_TONE_SPREAD * 2.0);
+  let jointedColor = mix(mix(stoneColor, FLAGSTONE_JOINT_COLOR, joint), FLAGSTONE_OUTLINE_COLOR, outline);
+  return mix(averageColor, jointedColor, visibility);
 }
 
 struct MossedSurface {
@@ -566,53 +811,49 @@ struct PavementShading {
 
 fn shadePavement(input : PavementInput) -> PavementShading {
   let field = pavementPatternForVariant(input.variant);
-  var zone = fieldZone(input.worldPos.xz, field, input.fieldColor, 1.0);
+  var zone = fieldZone(input.worldPos.xz, field, input.fieldColor);
   var projection = projectOntoSurface(input.worldPos, input.worldDx, input.worldDy, input.normal, field.tileMeters);
   var macroCoordinates = input.worldPos.xz;
   let isStreetGround = input.frame.hasFrame && input.normal.y > STONE_PAVED_TOP_MIN_NORMAL_Y;
+  var surfaceNormal = input.normal;
   if (isStreetGround) {
     let plane = streetPlaneAt(input.frame, input.worldDx, input.worldDy, input.planeDx, input.planeDy);
-    zone = pavementZoneAt(input.frame, plane, field, input.fieldColor);
+    zone = pavementZoneAt(plane, field, input.fieldColor);
     projection = projectPavementZone(zone, plane);
     macroCoordinates = plane.coordinates;
+    let across = plane.coordinates.y;
+    let edgeRounding = smoothstep(KERB_EDGE_ROUND_METERS, 0.0, across) * step(0.0, across);
+    surfaceNormal = normalize(input.normal - plane.acrossAxis * edgeRounding * KERB_EDGE_ROUND_TILT);
   }
 
-  let detail = sampleSurfaceDetail(zone.layer, projection);
-  let seam = 1.0 - smoothstep(ZONE_SEAM_METERS * 0.5, ZONE_SEAM_METERS, zone.metersToZoneEdge);
-  let crevice = max(detail.crevice, seam * select(0.0, 1.0, isStreetGround));
-  let wearTone = 0.9 + surfaceGrain(macroCoordinates * 0.13) * 0.2;
-  var color = zone.stoneColor * detail.albedoRatio * wearTone * (1.0 - crevice * 0.55);
-  if (zone.layer == SURFACE_LAYER_PAVING) {
-    color *= 0.95 + hash21(floor(projection.uv * PAVING_SLABS_PER_TILE) + vec2<f32>(f32(zone.isWalkingField) * 17.0, 3.0)) * 0.1;
-  }
-  if (!isStreetGround) {
-    color = mix(color, input.fieldColor * wearTone, OPEN_GROUND_PATTERN_SOFTENING);
+  let pixelFootprint = max(length(input.worldDx), length(input.worldDy));
+  let patches = mottledTone(WeatheringInput(macroCoordinates, pixelFootprint, PAVEMENT_PATCH_CONTRAST));
+  let isKerb = isStreetGround && input.frame.acrossFromCurbMeters >= 0.0 && input.frame.acrossFromCurbMeters < KERB_WIDTH_METERS;
+  let isLevelGround = input.normal.y > STONE_PAVED_TOP_MIN_NORMAL_Y;
+  var color = zone.stoneColor * patches;
+  if (!isKerb && isLevelGround) {
+    color = flagstoneColor(input.worldPos.xz, pixelFootprint) * patches;
   }
   color *= pavementGrime(macroCoordinates);
-
-  var gloss = 0.5 + detail.gloss;
-  var mossCoverage = jointMossPresence(detail) * PAVING_JOINT_MOSS_STRENGTH;
+  var mossCoverage = 0.0;
   if (isStreetGround) {
     let across = input.frame.acrossFromCurbMeters;
-    let mossPatches = smoothstep(0.42, 0.72, surfacePattern(macroCoordinates * MOSS_PATCHES_PER_METER + vec2<f32>(9.1, 2.3)));
-    let kerbGrime = (1.0 - smoothstep(KERB_WIDTH_METERS, 1.1, across)) * step(0.0, across) * step(across, SIDEWALK_WIDTH_METERS);
+    let kerbGrime = smoothstep(1.1, KERB_WIDTH_METERS, across) * step(0.0, across) * step(across, SIDEWALK_WIDTH_METERS);
     color *= 1.0 - kerbGrime * KERB_GRIME_DARKENING;
-    let walkingLine = exp(-pow((across - 1.75) / 0.55, 2.0)) * select(0.0, 1.0, zone.isWalkingField && across < SIDEWALK_WIDTH_METERS);
-    color *= 1.0 + walkingLine * WALKING_LINE_POLISH;
-    gloss += walkingLine * 0.25;
-    let buildingFoot = smoothstep(SIDEWALK_WIDTH_METERS - 0.6, SIDEWALK_WIDTH_METERS - 0.05, across) * (1.0 - smoothstep(SIDEWALK_WIDTH_METERS + 0.4, SIDEWALK_WIDTH_METERS + 1.2, across));
-    let plazaBandEdge = (1.0 - smoothstep(0.0, 0.09, zone.metersToZoneEdge)) * step(SIDEWALK_WIDTH_METERS, across);
-    let shadedEdges = max(buildingFoot * 0.85, plazaBandEdge * 0.6) * mossPatches;
-    mossCoverage = max(mossCoverage, shadedEdges * (0.75 + input.wetness * 0.35));
+  }
+  if (isStreetGround && isOnBuiltUpSide(input.frame)) {
+    let across = input.frame.acrossFromCurbMeters;
+    let mossPatches = smoothstep(0.42, 0.72, surfacePattern(macroCoordinates * MOSS_PATCHES_PER_METER + vec2<f32>(9.1, 2.3)));
+    let buildingFoot = smoothstep(SIDEWALK_WIDTH_METERS - 0.6, SIDEWALK_WIDTH_METERS - 0.05, across) * smoothstep(SIDEWALK_WIDTH_METERS + 1.2, SIDEWALK_WIDTH_METERS + 0.4, across);
+    mossCoverage = buildingFoot * 0.85 * mossPatches * (0.75 + input.wetness * 0.35);
   }
 
   let mossProjection = scaleProjection(projection, zone.tileMeters / MOSS_TILE_METERS);
-  let reliefNormal = perturbSurfaceNormal(input.normal, projection, detail, zone.reliefStrength);
-  let mossed = growMoss(color, reliefNormal, mossCoverage, mossProjection);
+  let mossed = growMoss(color, surfaceNormal, mossCoverage, mossProjection);
   color = mossed.color;
-  color = mix(color, color * 0.72, input.wetness * (0.6 + crevice * 0.3));
-  let specPower = mix(20.0, 72.0, input.wetness);
-  let specStrength = mix(0.10, 0.55, input.wetness) * gloss * (1.0 - mossed.amount * 0.7);
+  color = mix(color, color * 0.72, input.wetness * 0.6);
+  let specPower = mix(PAVEMENT_DRY_SPEC_POWER, 72.0, input.wetness);
+  let specStrength = mix(PAVEMENT_DRY_SPEC_STRENGTH, 0.55, input.wetness) * PAVEMENT_FLAT_GLOSS * (1.0 - mossed.amount * 0.7);
   return PavementShading(color, mossed.normal, specPower, specStrength);
 }
 
@@ -664,10 +905,6 @@ struct SurfaceDetail {
   gloss : f32,
   crevice : f32,
 };
-
-fn faceTowardViewer(normal : vec3<f32>, toViewer : vec3<f32>) -> vec3<f32> {
-  return select(normal, -normal, dot(normal, toViewer) < 0.0);
-}
 
 struct FaceAxes {
   across : vec3<f32>,
@@ -722,13 +959,13 @@ fn perturbSurfaceNormal(normal : vec3<f32>, projection : SurfaceProjection, deta
 fn distantShoreColor(background : vec3<f32>, elevation : f32) -> vec3<f32> {
   let nightFactor = u.sunColorAndNight.w;
   let landColor = mix(vec3<f32>(0.22, 0.24, 0.27), vec3<f32>(0.025, 0.03, 0.045), nightFactor);
-  let depthBelowHorizon = clamp(-elevation / 0.06, 0.0, 1.0);
+  let depthBelowHorizon = saturate(-elevation / 0.06);
   let haze = mix(0.62, 0.30, depthBelowHorizon);
   return mix(landColor, background, clamp(haze, 0.0, 0.92));
 }
 
 fn compositeDistantShore(background : vec3<f32>, elevation : f32, pixelAngle : f32) -> vec3<f32> {
-  let belowHorizon = 1.0 - smoothstep(-pixelAngle, pixelAngle, elevation);
+  let belowHorizon = smoothstep(pixelAngle, -pixelAngle, elevation);
   return mix(background, distantShoreColor(background, elevation), belowHorizon);
 }
 
@@ -765,11 +1002,11 @@ in.ndc.y * tanHalfFov * u.camUp.xyz
   let pixelAngle = max(fwidth(rayDir.y), 0.00005);
   let nightFactor = u.sunColorAndNight.w;
 
-  let rawElev = clamp(rayDir.y, 0.0, 1.0);
+  let rawElev = saturate(rayDir.y);
   let facetAz = floor(azimuth * 18.0) / 18.0;
   let facetEl = floor(rawElev * 14.0) / 14.0;
   let facetChecker = hash21(vec2<f32>(facetAz * 10.0, facetEl * 10.0)) - 0.5;
-  let skyT = clamp(pow(rawElev, 0.62) + facetChecker * 0.022 * (1.0 - nightFactor * 0.6), 0.0, 1.0);
+  let skyT = saturate(pow(rawElev, 0.62) + facetChecker * 0.022 * (1.0 - nightFactor * 0.6));
 
   let midCrown = u.skyMidColor.rgb;
   var skyCol = mix(u.skyHorizonColor.rgb, midCrown, smoothstep(0.0, 0.36, skyT));
@@ -822,7 +1059,7 @@ fn vs_mesh(in : MeshIn) -> MeshOut {
   let isDetail = isDetailMaterial(in.mat.x);
   let isRoadMarking = isRoadMarkingMaterial(in.mat.x);
   out.detailCoverage = select(select(1.0, roadMarkingFadeAt(in.pos), isRoadMarking), detailFadeAt(in.pos), isDetail);
-  out.clipPos = select(u.viewProj * vec4<f32>(in.pos, 1.0), CULLED_CLIP_POSITION, out.detailCoverage <= 0.0);
+  out.clipPos = select(cameraClipPosition(in.pos), CULLED_CLIP_POSITION, out.detailCoverage <= 0.0);
   out.worldPos = in.pos;
   out.normal = in.normal;
   out.color = resolveLiveWeatherColor(in.color);
@@ -834,7 +1071,7 @@ fn vs_mesh(in : MeshIn) -> MeshOut {
 
 @vertex
 fn vs_mesh_shadow(in : MeshIn) -> @builtin(position) vec4<f32> {
-  return select(u.lightViewProj * vec4<f32>(in.pos, 1.0), CULLED_CLIP_POSITION, isDistanceFadingMaterial(in.mat.x));
+  return select(sunShadowClipPosition(in.pos), CULLED_CLIP_POSITION, isDistanceFadingMaterial(in.mat.x));
 }
 
 struct DepthOnlyOut {
@@ -844,7 +1081,45 @@ struct DepthOnlyOut {
 @vertex
 fn vs_mesh_depth(in : MeshIn) -> DepthOnlyOut {
   var out : DepthOnlyOut;
-  out.clipPos = select(u.viewProj * vec4<f32>(in.pos, 1.0), CULLED_CLIP_POSITION, isDistanceFadingMaterial(in.mat.x));
+  out.clipPos = select(cameraClipPosition(in.pos), CULLED_CLIP_POSITION, isDistanceFadingMaterial(in.mat.x));
+  return out;
+}
+
+struct MovingInstanceIn {
+  @location(5) modelRowX : vec4<f32>,
+  @location(6) modelRowY : vec4<f32>,
+  @location(7) modelRowZ : vec4<f32>,
+  @location(8) tintAndMaterial : vec4<f32>,
+  @location(9) surfaceAdjust : vec4<f32>,
+};
+
+fn movingInstanceWorldPosition(local : vec3<f32>, instance : MovingInstanceIn) -> vec3<f32> {
+  let point = vec4<f32>(local, 1.0);
+  return vec3<f32>(dot(instance.modelRowX, point), dot(instance.modelRowY, point), dot(instance.modelRowZ, point));
+}
+
+fn movingInstanceDirection(direction : vec3<f32>, instance : MovingInstanceIn) -> vec3<f32> {
+  return normalize(vec3<f32>(dot(instance.modelRowX.xyz, direction), dot(instance.modelRowY.xyz, direction), dot(instance.modelRowZ.xyz, direction)));
+}
+
+@vertex
+fn vs_moving_mesh(in : MeshIn, instance : MovingInstanceIn) -> MeshOut {
+  var out : MeshOut;
+  let world = movingInstanceWorldPosition(in.pos, instance);
+  out.clipPos = cameraClipPosition(world);
+  out.worldPos = world;
+  out.normal = movingInstanceDirection(in.normal, instance);
+  out.color = in.color * instance.tintAndMaterial.rgb;
+  out.mat = vec3<f32>(in.mat.x + instance.tintAndMaterial.w, in.mat.y + instance.surfaceAdjust.x, in.mat.z * instance.surfaceAdjust.y);
+  out.streetFrame = vec3<f32>(world.x, world.z, NO_STREET_FRAME_MARKER);
+  out.detailCoverage = 1.0;
+  return out;
+}
+
+@vertex
+fn vs_moving_mesh_depth(in : MeshIn, instance : MovingInstanceIn) -> DepthOnlyOut {
+  var out : DepthOnlyOut;
+  out.clipPos = cameraClipPosition(movingInstanceWorldPosition(in.pos, instance));
   return out;
 }
 
@@ -860,15 +1135,15 @@ fn meshFragment(color : vec3<f32>, coverage : f32, pixel : vec2<f32>) -> MeshFra
 fn carReflectionEnvironment(R : vec3<f32>) -> vec3<f32> {
   let horizon = u.skyHorizonColor.rgb;
   let zenith = u.skyTopColor.rgb;
-  let sky = mix(horizon, zenith, sqrt(clamp(R.y, 0.0, 1.0)));
+  let sky = mix(horizon, zenith, sqrt(saturate(R.y)));
   let azimuth = atan2(R.x, R.z);
   let towerColumn = floor(azimuth * 7.0);
   let towerTop = 0.06 + 0.30 * hash21(vec2<f32>(towerColumn, 3.7));
-  let towerMask = step(0.0, R.y) * (1.0 - smoothstep(towerTop - 0.01, towerTop, R.y));
+  let towerMask = step(0.0, R.y) * smoothstep(towerTop, towerTop - 0.01, R.y);
   let windowGlow = step(0.62, hash21(vec2<f32>(floor(azimuth * 60.0), floor(R.y * 40.0)))) * u.sunColorAndNight.w;
   let towerColor = horizon * 0.32 + vec3<f32>(0.025, 0.025, 0.03) + vec3<f32>(1.0, 0.78, 0.45) * windowGlow * 0.35;
   let skyWithTowers = mix(sky, towerColor, towerMask * 0.8);
-  let street = mix(horizon * 0.28, vec3<f32>(0.03, 0.03, 0.035), clamp(-R.y * 4.0, 0.0, 1.0));
+  let street = mix(horizon * 0.28, vec3<f32>(0.03, 0.03, 0.035), saturate(-R.y * 4.0));
   return select(skyWithTowers, street, R.y < 0.0);
 }
 
@@ -880,12 +1155,12 @@ fn shadeCarSurface(worldPos : vec3<f32>, rawNormal : vec3<f32>, baseColor : vec3
   let sunStrength = u.sunDirAndIntensity.w * sunVisibility;
   let sunColor = u.sunColorAndNight.rgb;
   let R = reflect(-V, N);
-  let facing = clamp(dot(N, V), 0.0, 1.0);
+  let facing = saturate(dot(N, V));
   let env = carReflectionEnvironment(R);
-  let ambient = mix(u.skyHorizonColor.rgb * 0.42, u.skyTopColor.rgb * 0.66, N.y * 0.5 + 0.5) * clamp(ao, 0.4, 1.2) + vec3<f32>(0.04, 0.045, 0.06) * u.sunColorAndNight.w;
+  let ambient = ambientLight(N) * clamp(ao, 0.4, 1.2);
   let diffuse = sunColor * max(dot(N, sunDir), 0.0) * sunStrength * 0.9;
   let sunAlign = max(dot(R, sunDir), 0.0);
-  let wetness = clamp(u.skyTopColor.w, 0.0, 1.0);
+  let wetness = saturate(u.skyTopColor.w);
 
   if (matType < 11.5) {
     let fresnel = 0.04 + 0.96 * pow(1.0 - facing, 5.0);
@@ -921,7 +1196,8 @@ fn fs_mesh(in : MeshOut) -> MeshFragmentOut {
   let L = normalize(u.sunDirAndIntensity.xyz);
   let V = normalize(u.camPosAndTime.xyz - in.worldPos);
   let H = normalize(L + V);
-  var N = faceTowardViewer(normalize(in.normal), V);
+  let geometricNormal = normalize(in.normal);
+  var N = faceForward(geometricNormal, -V, geometricNormal);
 
   let matType = in.mat.x;
   let matSub = in.mat.y;
@@ -929,17 +1205,19 @@ fn fs_mesh(in : MeshOut) -> MeshFragmentOut {
   let coverage = in.detailCoverage;
 
   if (matType > 2.5 && matType < 3.5) {
-let glowNightness = clamp(max(u.sunColorAndNight.w, clamp(u.skyTopColor.w, 0.0, 1.0) * 0.6), 0.0, 1.0);
+let glowNightness = saturate(max(u.sunColorAndNight.w, saturate(u.skyTopColor.w) * 0.6));
 let glow = in.color * mix(GLOW_DAY_STRENGTH, GLOW_NIGHT_STRENGTH, glowNightness);
 return meshFragment(glow, coverage, in.clipPos.xy);
   }
 
-  let sunVisibility = sunShadowVisibility(in.worldPos, N);
+  var windowEmission = vec3<f32>(0.0);
+  let playerCarShade = playerCarShadeAt(in.worldPos, N, matType);
+  let sunVisibility = sunShadowVisibility(in.worldPos, N) * playerCarShade.sun;
 
   if (matType > 3.5 && matType < 4.5) {
 let t = u.camPosAndTime.w;
 let flowSpeed = matSub;
-let wetness = clamp(u.skyTopColor.w, 0.0, 1.0);
+let wetness = saturate(u.skyTopColor.w);
 let wuv1 = in.worldPos.xz * 0.28 + vec2<f32>(0.0, t * (0.48 + flowSpeed * 0.85));
 let wuv2 = in.worldPos.xz * 0.74 - vec2<f32>(t * 0.24, t * (0.36 + flowSpeed * 0.65));
 
@@ -959,11 +1237,11 @@ let waterN = normalize(vec3<f32>((wave1 + n1 * 0.6) * 0.13, 1.0, (wave2 + n2 * 0
 let waterH = normalize(L + V);
 let fresnel = pow(1.0 - max(dot(waterN, V), 0.0), 3.2);
 
-let depthTint = mix(in.color * vec3<f32>(0.78, 1.10, 1.08), in.color * vec3<f32>(0.42, 0.65, 0.84), clamp((ao - 0.5) * 2.0, 0.0, 1.0));
-let skyRefl = mix(u.skyHorizonColor.rgb, u.skyTopColor.rgb, clamp(waterN.y * 0.5 + 0.35, 0.0, 1.0));
+let depthTint = mix(in.color * vec3<f32>(0.78, 1.10, 1.08), in.color * vec3<f32>(0.42, 0.65, 0.84), saturate((ao - 0.5) * 2.0));
+let skyRefl = mix(u.skyHorizonColor.rgb, u.skyTopColor.rgb, saturate(waterN.y * 0.5 + 0.35));
 
 var waterCol = mix(depthTint, skyRefl * 1.08, clamp(0.28 + fresnel * 0.64, 0.0, 0.92));
-let totalSplashFoam = clamp(bankSplash * 0.65 + splashBurst * 0.85 + rainRipples * 0.45, 0.0, 1.0);
+let totalSplashFoam = saturate(bankSplash * 0.65 + splashBurst * 0.85 + rainRipples * 0.45);
 waterCol = mix(waterCol, vec3<f32>(0.94, 0.98, 1.0), totalSplashFoam * 0.78);
 
 let sunSpec = pow(max(dot(waterN, waterH), 0.0), 110.0) * 2.4 * u.sunDirAndIntensity.w * sunVisibility;
@@ -977,7 +1255,7 @@ return meshFragment(max(waterCol, vec3<f32>(0.0)), coverage, in.clipPos.xy);
   var surfaceCol = in.color;
   var specPower = 16.0;
   var specStrength = 0.06;
-  let weatherWetness = clamp(u.skyTopColor.w, 0.0, 1.0);
+  let weatherWetness = saturate(u.skyTopColor.w);
 
   if (matType < 0.5) {
 let worldUV = in.worldPos.xz * 0.11;
@@ -985,41 +1263,48 @@ let patchMacro = surfacePattern(worldUV * 0.65);
 let patchMed = surfacePattern(worldUV * 2.4 + vec2<f32>(in.worldPos.y * 0.18, -in.worldPos.y * 0.14));
 let groundProjection = projectOntoSurface(in.worldPos, surfaceWorldDx, surfaceWorldDy, N, GROUND_TILE_METERS);
 let groundDetail = sampleSurfaceDetail(SURFACE_LAYER_GROUND, groundProjection);
-let fineGrain = groundDetail.height;
-let microGrain = clamp(dot(groundDetail.albedoRatio, vec3<f32>(1.0 / 3.0)) * 0.5, 0.0, 1.0);
+let isRockProp = step(ROCK_TERRAIN_VARIANT_FLOOR, matSub);
+let isGrass = isRockProp < 0.5;
+let fineGrain = select(groundDetail.height, FLAT_DETAIL_GRAIN, isGrass);
+let microGrain = select(saturate(dot(groundDetail.albedoRatio, vec3<f32>(1.0 / 3.0)) * 0.5), FLAT_DETAIL_GRAIN, isGrass);
 
-let curvedStrata = 0.5 + 0.5 * sin(in.worldPos.y * 1.45 + patchMacro * 3.8 + fineGrain * 1.2);
-let graniteCol = vec3<f32>(0.48, 0.49, 0.51) * (0.78 + fineGrain * 0.28 + curvedStrata * 0.16);
+let graniteCol = vec3<f32>(0.48, 0.49, 0.51) * (0.82 + fineGrain * 0.28 + patchMed * 0.12);
 let warmSoilCol = vec3<f32>(0.40, 0.32, 0.24) * (0.82 + fineGrain * 0.26 + microGrain * 0.12);
 let lushGreenA = vec3<f32>(0.18, 0.44, 0.23);
 let lushGreenB = vec3<f32>(0.28, 0.52, 0.26);
 let greeneryCol = mix(lushGreenA, lushGreenB, patchMed) * (0.85 + microGrain * 0.30);
 
-let slopeFlatness = clamp(N.y, 0.0, 1.0);
-let isRockProp = step(ROCK_TERRAIN_VARIANT_FLOOR, matSub);
+let slopeFlatness = saturate(N.y);
 let isDryGrass = matSub > DRY_GRASS_VARIANT_FLOOR && isRockProp < 0.5;
 
 if (isRockProp > 0.5) {
   let soilCrevice = smoothstep(0.35, 0.65, 1.0 - fineGrain);
   surfaceCol = mix(graniteCol, warmSoilCol, soilCrevice * 0.38);
 } else if (isDryGrass) {
-  let strawStreaks = surfaceGrain(vec2<f32>(in.worldPos.x * 3.1 + in.worldPos.z * 1.3, in.worldPos.z * 3.1 - in.worldPos.x * 1.3));
   let strawTone = mix(in.color * vec3<f32>(0.84, 0.82, 0.78), in.color * vec3<f32>(1.12, 1.08, 0.96), patchMed);
-  surfaceCol = strawTone * (0.86 + microGrain * 0.24 + (strawStreaks - 0.5) * 0.2);
-  surfaceCol = mix(surfaceCol, warmSoilCol, smoothstep(0.66, 0.9, 1.0 - patchMacro) * 0.18);
+  surfaceCol = strawTone * (0.9 + microGrain * 0.16);
+  surfaceCol = mix(surfaceCol, warmSoilCol, smoothstep(0.66, 0.9, 1.0 - patchMacro) * DRY_FIELD_SOIL_SHARE);
 } else {
-  let greenMask = smoothstep(0.30, 0.66, patchMacro * 0.65 + patchMed * 0.35 + (slopeFlatness - 0.65) * 0.9);
+  let patchyGreen = smoothstep(0.30, 0.66, patchMacro * 0.65 + patchMed * 0.35 + (slopeFlatness - 0.65) * 0.9);
+  let greenMask = max(patchyGreen, smoothstep(FLAT_LAWN_MIN_NORMAL_Y, FULL_LAWN_MIN_NORMAL_Y, slopeFlatness));
   let stoneMask = smoothstep(0.45, 0.80, (1.0 - slopeFlatness) * 1.35 + (1.0 - patchMacro) * 0.35);
-  let earthAndGreen = mix(warmSoilCol, mix(in.color, greeneryCol, 0.68), greenMask);
+  let lawn = mix(in.color, greeneryCol, 0.68);
+  let earthAndGreen = mix(warmSoilCol, lawn, greenMask);
   surfaceCol = mix(earthAndGreen, graniteCol, stoneMask * 0.82);
 }
 
-surfaceCol *= mix(vec3<f32>(1.0), groundDetail.albedoRatio, 0.5);
-N = perturbSurfaceNormal(N, groundProjection, groundDetail, GROUND_RELIEF_STRENGTH);
+let groundCoordinates = in.worldPos.xz + vec2<f32>(in.worldPos.y, -in.worldPos.y);
+if (isGrass) {
+  surfaceCol = grassPatchColor(surfaceCol, groundCoordinates, pixelFootprintMeters);
+} else {
+  surfaceCol *= mix(vec3<f32>(1.0), groundDetail.albedoRatio, ROCK_SOIL_DETAIL_SHARE);
+  surfaceCol *= weatheredPatchTone(WeatheringInput(groundCoordinates, pixelFootprintMeters, GROUND_PATCH_CONTRAST));
+  N = perturbSurfaceNormal(N, groundProjection, groundDetail, GROUND_RELIEF_STRENGTH);
+}
 specStrength = 0.05 + weatherWetness * 0.18;
 if (isRockProp > 0.5) {
   let mossColonies = surfacePattern(in.worldPos.xz * 0.8 + vec2<f32>(in.worldPos.y * 0.9, -in.worldPos.y * 0.6));
-  let upwardBias = clamp(N.y, 0.0, 1.0) * 0.3;
+  let upwardBias = saturate(N.y) * 0.3;
   let rockMossCoverage = smoothstep(0.38, 0.72, mossColonies * 0.8 + upwardBias + weatherWetness * 0.1);
   let mossProjection = projectOntoSurface(in.worldPos, surfaceWorldDx, surfaceWorldDy, N, MOSS_TILE_METERS);
   let mossedRock = growMoss(surfaceCol, N, rockMossCoverage, mossProjection);
@@ -1036,22 +1321,17 @@ if (isPavedWalkway) {
   specPower = paved.specPower;
   specStrength = paved.specStrength;
 } else {
-  let asphaltProjection = projectOntoSurface(in.worldPos, surfaceWorldDx, surfaceWorldDy, N, ASPHALT_TILE_METERS);
-  let groundDetail = sampleSurfaceDetail(SURFACE_LAYER_ASPHALT, asphaltProjection);
-  let wearTone = 0.9 + surfaceGrain(in.worldPos.xz * 0.13) * 0.2;
-  let crackRegion = smoothstep(0.55, 0.7, surfaceGrain(in.worldPos.xz * 0.05 + vec2<f32>(31.7, 12.3)));
-  let crevice = groundDetail.crevice * crackRegion;
-  let surfaceGloss = 0.5 + groundDetail.gloss;
-  N = perturbSurfaceNormal(N, asphaltProjection, groundDetail, ASPHALT_RELIEF_STRENGTH);
-  surfaceCol = in.color * groundDetail.albedoRatio * wearTone * (1.0 - crevice * 0.55);
+  let mottle = mottledTone(WeatheringInput(in.worldPos.xz, pixelFootprintMeters, ASPHALT_PATCH_CONTRAST));
+  let tyreWear = 1.0 - tyreTrackWear(streetFrame, pixelFootprintMeters) * ASPHALT_TYRE_TRACK_DARKENING;
+  surfaceCol = in.color * mottle * tyreWear;
   var puddleMask = 0.0;
   if (weatherWetness > 0.01) {
-    puddleMask = weatherWetness * smoothstep(0.42, 0.68, surfacePattern(in.worldPos.xz * 0.35) + (0.4 - groundDetail.height) * 0.25);
+    puddleMask = weatherWetness * smoothstep(0.42, 0.68, surfacePattern(in.worldPos.xz * 0.35));
   }
   let skyMirror = mix(u.skyHorizonColor.rgb, u.skyTopColor.rgb, 0.4);
   surfaceCol = mix(surfaceCol, surfaceCol * 0.65 + skyMirror * 0.22, puddleMask);
   specPower = mix(24.0, 96.0, weatherWetness);
-  specStrength = mix(0.18, 0.85, weatherWetness) * surfaceGloss;
+  specStrength = mix(0.18, 0.85, weatherWetness) * ASPHALT_FLAT_GLOSS;
 }
   }
   else if (matType < 2.5) {
@@ -1069,51 +1349,23 @@ specStrength = pavedStone.specStrength;
 let masonry = masonryCoordinates(MasonryInput(in.worldPos, N, streetFrame, surfaceWorldDx, surfaceWorldDy, streetPlaneDx.x, streetPlaneDy.x));
 let horizCoord = masonry.x;
 let vertCoord = masonry.y;
-
-let courseH = 0.85;
-let blockW = 1.70;
-let rowIdx = floor(vertCoord / courseH);
-let colCoord = horizCoord + fract(rowIdx * 0.5) * blockW;
-let blockIdx = floor(colCoord / blockW);
-
-let uLocal = fract(colCoord / blockW);
-let vLocal = fract(vertCoord / courseH);
-
-let stoneJointDetail = patternVisibility(pixelFootprintMeters, courseH * 0.25);
-let stoneGrainDetail = patternVisibility(pixelFootprintMeters, 0.09);
-let mortarX = smoothstep(0.035, 0.0, min(uLocal, 1.0 - uLocal));
-let mortarY = smoothstep(0.055, 0.0, min(vLocal, 1.0 - vLocal));
-let mortarMask = mix(STONE_MORTAR_COVERAGE, max(mortarX, mortarY), stoneJointDetail);
-
-let blockHash = mix(0.5, hash21(vec2<f32>(blockIdx, rowIdx)), stoneJointDetail);
-let stoneGrain = mix(0.5, surfaceGrain(vec2<f32>(horizCoord * 3.6, vertCoord * 3.6)) * 0.65 +
-                 surfaceGrain(vec2<f32>(horizCoord * 11.0, vertCoord * 11.0)) * 0.35, stoneGrainDetail);
-let weatherStreak = surfacePattern(vec2<f32>(horizCoord * 0.45, vertCoord * 0.18));
-
-let corniceWave = abs(fract(vertCoord / 4.25) - 0.5);
-let isBeltCourse = smoothstep(0.44, 0.49, corniceWave);
-
-var wallCol = in.color * (0.90 + (blockHash - 0.5) * 0.12 + (stoneGrain - 0.5) * 0.16);
-wallCol *= (0.93 + weatherStreak * 0.12);
-wallCol = mix(wallCol, wallCol * 1.14, isBeltCourse * 0.65);
-wallCol = mix(wallCol, wallCol * 0.66, mortarMask * 0.78);
+var wallCol = weatheredWallColor(in.color, masonry, pixelFootprintMeters, WALL_PATCH_CONTRAST);
 
 if (matSub > 0.35 && abs(N.y) < 0.25 && vertCoord - u.carPosAndHeading.y > 4.2) {
   let bayX = fract(horizCoord / 3.4);
   let bayY = fract((vertCoord - 1.2) / 3.8);
   let inBay = step(0.32, bayX) * step(bayX, 0.68) * step(0.28, bayY) * step(bayY, 0.74);
-  if (inBay > 0.5 && isBeltCourse < 0.2) {
+  if (inBay > 0.5) {
     let mullion = step(0.48, bayX) * step(bayX, 0.52) + step(0.50, bayY) * step(bayY, 0.54);
     let winSeed = hash21(vec2<f32>(floor(horizCoord / 3.4), floor((vertCoord - 1.2) / 3.8)));
-    let nightLit = step(0.42, winSeed) * u.sunColorAndNight.w;
+    let occupiedShare = select(0.0, 1.0, buildingHasLightsOn(streetFrame, horizCoord));
+    let nightLit = step(WINDOW_LIT_SEED_FLOOR, winSeed) * occupiedShare * u.sunColorAndNight.w;
     let warmRoomCol = mix(vec3<f32>(1.0, 0.82, 0.48), vec3<f32>(0.98, 0.90, 0.72), fract(winSeed * 13.7));
-    let glassShade = mix(
-      mix(vec3<f32>(0.14, 0.17, 0.21), u.skyHorizonColor.rgb * 0.38, 0.35),
-      warmRoomCol * 1.15,
-      nightLit * 0.88
-    );
+    let glassShade = mix(vec3<f32>(0.14, 0.17, 0.21), u.skyHorizonColor.rgb * 0.38, 0.35);
     let frameCol = wallCol * 0.55;
-    wallCol = mix(glassShade, frameCol, clamp(mullion, 0.0, 1.0));
+    let glassShare = 1.0 - saturate(mullion);
+    wallCol = mix(frameCol, glassShade, glassShare);
+    windowEmission = warmRoomCol * nightLit * glassShare * WINDOW_NIGHT_GLOW;
     specPower = 64.0;
     specStrength = 0.38;
   } else {
@@ -1125,8 +1377,7 @@ if (matSub > 0.35 && abs(N.y) < 0.25 && vertCoord - u.carPosAndHeading.y > 4.2) 
   specStrength = 0.08;
 }
 
-let stoneBump = (stoneGrain - 0.5) * 0.12 - mortarMask * 0.15;
-N = normalize(N + vec3<f32>(stoneBump, stoneBump * 0.5, -stoneBump));
+N = weatheredWallNormal(N, masonry, pixelFootprintMeters);
 surfaceCol = wallCol;
   }
   else if (matType > 5.5 && matType < 6.5) {
@@ -1148,25 +1399,8 @@ if (matSub < 0.3) {
   }
   else if (matType > 6.5 && matType < 7.5) {
 let ashlarCoordinates = select(masonryCoordinates(MasonryInput(in.worldPos, N, streetFrame, surfaceWorldDx, surfaceWorldDy, streetPlaneDx.x, streetPlaneDy.x)), vec2<f32>(streetFrame.alongMeters, streetFrame.acrossFromCurbMeters), streetFrame.hasFrame && N.y > FLAT_FACE_MIN_NORMAL_Y);
-let courseRow = floor(ashlarCoordinates.y / ASHLAR_COURSE_HEIGHT_METERS);
-let bondShifted = ashlarCoordinates.x + fract(courseRow * 0.5) * ASHLAR_BLOCK_LENGTH_METERS;
-let blockColumn = floor(bondShifted / ASHLAR_BLOCK_LENGTH_METERS);
-let blockU = fract(bondShifted / ASHLAR_BLOCK_LENGTH_METERS);
-let blockV = fract(ashlarCoordinates.y / ASHLAR_COURSE_HEIGHT_METERS);
-let metersToJoint = min(min(blockU, 1.0 - blockU) * ASHLAR_BLOCK_LENGTH_METERS, min(blockV, 1.0 - blockV) * ASHLAR_COURSE_HEIGHT_METERS);
-let ashlarDetail = patternVisibility(pixelFootprintMeters, ASHLAR_COURSE_HEIGHT_METERS * 0.25);
-let joint = mix(ASHLAR_JOINT_COVERAGE, 1.0 - smoothstep(ASHLAR_JOINT_METERS * 0.5, ASHLAR_JOINT_METERS, metersToJoint), ashlarDetail);
-let arris = (1.0 - smoothstep(ASHLAR_JOINT_METERS, ASHLAR_ARRIS_METERS, metersToJoint)) * ashlarDetail;
-let blockHash = mix(0.5, hash21(vec2<f32>(blockColumn, courseRow)), ashlarDetail);
-let veinWarp = surfacePattern(ashlarCoordinates * 0.7 + vec2<f32>(blockHash * 17.0, blockHash * 5.0)) * 3.6;
-let veinLine = abs(sin((ashlarCoordinates.x * 1.1 + ashlarCoordinates.y * 0.6 + veinWarp) * 2.2));
-let veinMask = (1.0 - smoothstep(0.0, 0.06, veinLine)) * patternVisibility(pixelFootprintMeters, 0.08);
-var ashlarCol = in.color * (0.93 + (blockHash - 0.5) * 0.12 + surfaceGrain(ashlarCoordinates * 5.0) * 0.05);
-ashlarCol = mix(ashlarCol, ashlarCol * vec3<f32>(0.80, 0.80, 0.83), veinMask * 0.35);
-ashlarCol *= 1.0 - arris * 0.1;
-surfaceCol = mix(ashlarCol, in.color * 0.5, joint * 0.85);
-let ashlarBump = ((blockHash - 0.5) * 0.05 - joint * 0.22 - arris * 0.06) * ashlarDetail;
-N = normalize(N + vec3<f32>(ashlarBump, ashlarBump * 0.5, -ashlarBump));
+surfaceCol = weatheredWallColor(in.color, ashlarCoordinates, pixelFootprintMeters, ASHLAR_PATCH_CONTRAST);
+N = weatheredWallNormal(N, ashlarCoordinates, pixelFootprintMeters);
 specPower = 48.0;
 specStrength = 0.14 + weatherWetness * 0.2;
   }
@@ -1191,36 +1425,22 @@ specPower = 42.0;
 specStrength = 0.22;
   }
   else if (matType > 8.5 && matType < 9.5) {
-let plasterNoise = surfaceGrain(in.worldPos.xz * 1.7 + vec2<f32>(in.worldPos.y * 1.3, 0.0));
-surfaceCol = in.color * (0.93 + plasterNoise * 0.1);
-if (matSub > PLASTER_PANEL_VARIANT_FLOOR && abs(N.y) < 0.5) {
-  let panelCoordinates = masonryCoordinates(MasonryInput(in.worldPos, N, streetFrame, surfaceWorldDx, surfaceWorldDy, streetPlaneDx.x, streetPlaneDy.x));
-  let panelSize = vec2<f32>(PLASTER_PANEL_WIDTH_METERS, PLASTER_PANEL_HEIGHT_METERS);
-  let panelLocal = fract(panelCoordinates / panelSize);
-  let metersToSeam = min(min(panelLocal.x, 1.0 - panelLocal.x) * panelSize.x, min(panelLocal.y, 1.0 - panelLocal.y) * panelSize.y);
-  let seam = (1.0 - smoothstep(PLASTER_PANEL_SEAM_METERS * 0.5, PLASTER_PANEL_SEAM_METERS, metersToSeam)) * patternVisibility(pixelFootprintMeters, PLASTER_PANEL_HEIGHT_METERS * 0.25);
-  surfaceCol *= 0.985 + hash21(floor(panelCoordinates / panelSize)) * 0.03;
-  surfaceCol = mix(surfaceCol, surfaceCol * 0.66, seam);
-}
+let plasterCoordinates = masonryCoordinates(MasonryInput(in.worldPos, N, streetFrame, surfaceWorldDx, surfaceWorldDy, streetPlaneDx.x, streetPlaneDy.x));
+surfaceCol = weatheredWallColor(in.color, plasterCoordinates, pixelFootprintMeters, PLASTER_PATCH_CONTRAST);
 specPower = 10.0;
 specStrength = 0.04;
   }
   else if (matType > 9.5 && matType < 10.5) {
 let marbleCoord = masonryCoordinates(MasonryInput(in.worldPos, N, streetFrame, surfaceWorldDx, surfaceWorldDy, streetPlaneDx.x, streetPlaneDy.x));
-let veinWarp = surfacePattern(marbleCoord * 0.55) * 4.2;
-let veinLine = abs(sin((marbleCoord.x * 0.9 + marbleCoord.y * 0.55 + veinWarp) * 2.4));
-let fineVein = abs(sin((marbleCoord.x * 2.3 - marbleCoord.y * 1.4 + veinWarp * 1.7) * 3.1));
-let veinMask = (1.0 - smoothstep(0.0, 0.07, veinLine)) * 0.75 + (1.0 - smoothstep(0.0, 0.035, fineVein)) * 0.35;
-let slabCloud = surfaceGrain(marbleCoord * 1.6) * 0.06 + surfaceGrain(marbleCoord * 7.0) * 0.03;
-surfaceCol = in.color * (0.95 + slabCloud);
-surfaceCol = mix(surfaceCol, surfaceCol * vec3<f32>(0.58, 0.58, 0.62), clamp(veinMask, 0.0, 1.0) * 0.55);
+let polishedCloud = weatheredPatchTone(WeatheringInput(marbleCoord * 1.8, pixelFootprintMeters, MARBLE_PATCH_CONTRAST));
+surfaceCol = in.color * polishedCloud * rainStainShade(marbleCoord);
 specPower = 72.0;
 specStrength = 0.22 + weatherWetness * 0.25;
   }
 
   let ndotl = max(dot(N, L), 0.0);
   let nightFactor = u.sunColorAndNight.w;
-  let ambient = ambientLight(N) * ao;
+  let ambient = ambientLight(N) * ao * playerCarShade.ambient;
   let direct = u.sunColorAndNight.rgb * ndotl * u.sunDirAndIntensity.w * 0.92 * sunVisibility;
   let isGroundSurface = matType < 1.5;
   var spec = 0.0;
@@ -1233,30 +1453,26 @@ specStrength = 0.22 + weatherWetness * 0.25;
     litColor = shadeCarSurface(in.worldPos, in.normal, in.color, matType, ao, sunVisibility);
   }
 
-  let streetLampActive = clamp(nightFactor * 1.15 + weatherWetness * 0.35, 0.0, 1.0);
+  let streetLampActive = saturate(nightFactor * 1.15 + weatherWetness * 0.35);
   if (streetLampActive > 0.05) {
 let heightAboveStreet = max(in.worldPos.y - u.carPosAndHeading.y, 0.0);
-let lampPool = streetLampLight(streetFrame, in.worldPos.xz);
-let warmLampCol = vec3<f32>(1.0, 0.80, 0.46);
-let storefrontWarmCol = vec3<f32>(1.0, 0.86, 0.60);
-
+let lampPool = streetLampLight(streetFrame, in.worldPos.xz) * streetLampActive;
 if (matType < 1.5) {
-  let sidewalkBoost = select(1.0, 1.35, matSub > PAVED_VARIANT_FLOOR);
-  let pathLight = lampPool * sidewalkBoost * streetLampActive * 0.88;
-  litColor += surfaceCol * warmLampCol * pathLight;
+  litColor += surfaceCol * PAVEMENT_LAMP_COLOR * lampPool * PAVEMENT_LAMP_SHARE;
 }
-else if (matType > 4.5 && matType < 5.5) {
-  let baseFalloff = exp(-heightAboveStreet * 0.13);
-  let groundStorefront = exp(-heightAboveStreet * 0.34) * 0.65;
-  let wallIllum = (baseFalloff * (0.55 + 0.45 * lampPool) + groundStorefront) * streetLampActive * 1.12;
-  litColor += surfaceCol * mix(warmLampCol, storefrontWarmCol, 0.4) * wallIllum;
-}
-else if (heightAboveStreet < 12.0) {
-  let propFalloff = exp(-heightAboveStreet * 0.16);
-  litColor += surfaceCol * warmLampCol * propFalloff * (0.50 + 0.50 * lampPool) * streetLampActive * 0.85;
+else if (heightAboveStreet < LAMP_REACH_HEIGHT_METERS) {
+  let isPavedStoneTop = matType > 4.5 && matType < 5.5 && in.normal.y > STONE_PAVED_TOP_MIN_NORMAL_Y;
+  let lampColor = select(WARM_LAMP_COLOR, PAVEMENT_LAMP_COLOR, isPavedStoneTop);
+  litColor += surfaceCol * lampColor * lampPool * exp(-heightAboveStreet * LAMP_HEIGHT_FALLOFF_PER_METER);
 }
   }
 
+  let headlightActive = headlightActivity(nightFactor, weatherWetness);
+  if (headlightActive > 0.01 && matType < 10.5) {
+    litColor += surfaceCol * HEADLIGHT_COLOR * playerHeadlightLight(in.worldPos, N) * headlightActive;
+  }
+
+  litColor += windowEmission;
   return meshFragment(max(litColor, vec3<f32>(0.0)), coverage, in.clipPos.xy);
 }
 `;

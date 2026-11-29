@@ -59,10 +59,12 @@ function writeSunShadowMatrix(uniforms, { focus, towardSun, mapSize }) {
   const viewUp = Math.abs(towardSun[1]) > 0.95 ? [0, 0, 1] : [0, 1, 0];
   mat4LookAt(sunShadowMatrices.rotation, [0, 0, 0], [-towardSun[0], -towardSun[1], -towardSun[2]], viewUp);
 
+  const shadowOrigin = focus.map(Math.fround);
   const lightSpaceCenter = transformPoint4(sunShadowMatrices.rotation, focus);
-  const snappedX = Math.round(lightSpaceCenter[0] / texelMeters) * texelMeters;
-  const snappedY = Math.round(lightSpaceCenter[1] / texelMeters) * texelMeters;
-  const centerDistance = -lightSpaceCenter[2];
+  const lightSpaceOrigin = transformPoint4(sunShadowMatrices.rotation, shadowOrigin);
+  const snappedX = Math.round(lightSpaceCenter[0] / texelMeters) * texelMeters - lightSpaceOrigin[0];
+  const snappedY = Math.round(lightSpaceCenter[1] / texelMeters) * texelMeters - lightSpaceOrigin[1];
+  const centerDistance = lightSpaceOrigin[2] - lightSpaceCenter[2];
   mat4Orthographic(
     sunShadowMatrices.projection,
     snappedX - SHADOW_HALF_EXTENT_METERS, snappedX + SHADOW_HALF_EXTENT_METERS,
@@ -71,7 +73,8 @@ function writeSunShadowMatrix(uniforms, { focus, towardSun, mapSize }) {
   );
   mat4Multiply(sunShadowMatrices.viewProjection, sunShadowMatrices.projection, sunShadowMatrices.rotation);
 
-  uniforms.set(sunShadowMatrices.viewProjection, UNIFORM_VEC4_SLOT.lightViewProj * 4);
+  uniforms.set(sunShadowMatrices.viewProjection, UNIFORM_VEC4_SLOT.shadowRelativeLightViewProj * 4);
+  setUniformVec4(uniforms, UNIFORM_VEC4_SLOT.shadowOrigin, shadowOrigin[0], shadowOrigin[1], shadowOrigin[2], 0);
   setUniformVec4(uniforms, UNIFORM_VEC4_SLOT.shadowParams, 1 / mapSize, isSunUp ? 1 : 0, texelMeters * SHADOW_NORMAL_OFFSET_TEXELS, SHADOW_STRENGTH);
 }
 
@@ -121,14 +124,14 @@ function createSunShadowPipelines({ device, shaderModule, bindGroupLayout }) {
     mesh: device.createRenderPipeline({
       layout,
       vertex: { module: shaderModule, entryPoint: "vs_mesh_shadow", buffers: [{ arrayStride: BYTES_PER_VERT, attributes: MESH_VERTEX_ATTRIBUTES }] },
-      primitive: { topology: "triangle-list", cullMode: "none" },
+      primitive: SOLID_SURFACE_PRIMITIVE,
       depthStencil
     }),
     tree: device.createRenderPipeline({
       layout,
       vertex: { module: shaderModule, entryPoint: "vs_tree_shadow", buffers: [TREE_VERTEX_BUFFER_LAYOUT, TREE_INSTANCE_BUFFER_LAYOUT] },
       fragment: { module: shaderModule, entryPoint: "fs_tree_shadow", targets: [] },
-      primitive: { topology: "triangle-list", cullMode: "none" },
+      primitive: DOUBLE_SIDED_PRIMITIVE,
       depthStencil
     })
   };

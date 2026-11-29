@@ -7,6 +7,8 @@ const BACKDROP_TOWER_PHASE = 3;
 
 const COLONNADE_COLUMN_SPACING = 3.8;
 
+const BUILDING_PLINTH = Object.freeze({ heightMeters: 12.0, sinkBelowSidewalkMeters: 0.04, centerLateralMeters: 26.0, acrossMeters: 36.5 });
+
 const STOOP_STEP_COUNT = 7;
 const STOOP_STEP_RISE = 0.25;
 const STOOP_TREAD_DEPTH = 0.3;
@@ -33,6 +35,7 @@ function pushManhattanBuildingBlock(vertices, offset, placement) {
   offset = pushSidewalkFurniture(offset, lot);
   offset = pushPlannedFrontage(offset, lot, Math.floor(lot.segIndex / MANHATTAN_BLOCK_PERIOD));
   offset = pushStreetCorner(offset, lot);
+  offset = pushPiazzaSculpture(offset, lot);
   offset = pushBackdropTower(offset, lot);
   return offset;
 }
@@ -61,11 +64,12 @@ function pushOrientedStoneBox(offset, site, { center, size, color, occlusion, va
 }
 
 function pushBuildingPlinth(offset, lot) {
-  const plinthCenter = lotPoint(lot, 26.0 + lot.shiftLateral, SEG_LENGTH * 0.5, -5.8);
+  const plinthTop = LOT_GROUND - BUILDING_PLINTH.sinkBelowSidewalkMeters - lot.groundDropMeters;
+  const plinthCenter = lotPoint(lot, BUILDING_PLINTH.centerLateralMeters + lot.shiftLateral, SEG_LENGTH * 0.5, plinthTop - BUILDING_PLINTH.heightMeters * 0.5);
   const hasLawnGround = lot.district.groundCover === GROUND_COVER.lawn;
   return pushBox(lot.vertices, offset, {
     center: plinthCenter,
-    size: [36.5, 12.0, SEG_LENGTH + 0.05],
+    size: [BUILDING_PLINTH.acrossMeters, BUILDING_PLINTH.heightMeters, SEG_LENGTH + 0.05],
     yaw: lot.yaw,
     color: hasLawnGround ? LAWN_GREEN : [0.44, 0.43, 0.41],
     material: hasLawnGround ? MATERIAL.TERRAIN : MATERIAL.STONE,
@@ -76,7 +80,7 @@ function pushBuildingPlinth(offset, lot) {
 
 function pushBackdropTower(offset, lot) {
   if (lot.inBlockIdx % BACKDROP_TOWER_PERIOD !== BACKDROP_TOWER_PHASE) return offset;
-  const skyline = lot.district.backdropTower;
+  const skyline = frontageDistrictForBlock(Math.floor(lot.segIndex / MANHATTAN_BLOCK_PERIOD), lot.district).backdropTower;
   if (!skyline) return offset;
   const { y, side, shiftLateral, primarySeed, secondarySeed } = lot;
   const tower = lotCrossOffset(lot, (36.0 + shiftLateral + primarySeed * 8.0) * side);

@@ -162,7 +162,8 @@ function describeHostBuilding(segment, side, lotCenter) {
   if (segment.isSideHidden(side)) return null;
   if (sideIsParkOf(startInfo, side) || sideIsValleyOf(startInfo, side) || sideIsFieldOf(startInfo, side)) return null;
   const blockNumber = Math.floor(startNode.index / MANHATTAN_BLOCK_PERIOD);
-  const building = frontageBuildingCovering(blockNumber, side, lotCenter, startInfo.district);
+  const allowsFullBlock = isFullBlockFrontageClear({ edgeNode: startNode, inBlockIdx: startInfo.inBlockIdx, side });
+  const building = frontageBuildingCovering(blockNumber, side, lotCenter, startInfo.district, allowsFullBlock);
   const host = building && SKY_WALKWAY_HOST_BUILDINGS[building.styleId];
   if (!host || isOwnerLotSideHidden(segment, side, building.ownerInBlockIdx)) return null;
   const ownerSegmentIndex = blockNumber * MANHATTAN_BLOCK_PERIOD + building.ownerInBlockIdx;
@@ -185,7 +186,7 @@ function isOwnerLotSideHidden(segment, side, ownerInBlockIdx) {
   const ownerLocalIndex = startNode.segmentIndex + ownerInBlockIdx - startInfo.inBlockIdx;
   const ownerNode = edgeNodes[ownerLocalIndex];
   const followingNode = edgeNodes[ownerLocalIndex + 1];
-  if (!ownerNode || !followingNode) return true;
+  if (!ownerNode || !followingNode || ownerNode.info.isSharpBend) return true;
   refreshCrossRoadClearance(ownerNode, followingNode);
   return side < 0 ? ownerNode.hidesLeftSide : ownerNode.hidesRightSide;
 }
@@ -437,7 +438,13 @@ function pushBalusterFaces(offset, walkway, { lateral, along, bottom, top, surfa
     walkwayPoint(walkway, lateral + halfWidth, faceAlong, top),
     walkwayPoint(walkway, lateral - halfWidth, faceAlong, top)
   ];
-  const faces = [faceAt(along - halfWidth), faceAt(along + halfWidth)];
+  const sideAt = (sideLateral) => [
+    walkwayPoint(walkway, sideLateral, along - halfWidth, bottom),
+    walkwayPoint(walkway, sideLateral, along + halfWidth, bottom),
+    walkwayPoint(walkway, sideLateral, along + halfWidth, top),
+    walkwayPoint(walkway, sideLateral, along - halfWidth, top)
+  ];
+  const faces = [faceAt(along - halfWidth), faceAt(along + halfWidth), sideAt(lateral - halfWidth), sideAt(lateral + halfWidth)];
   return pushConvexFaces(walkway.vertices, offset, faces, walkwayPoint(walkway, lateral, along, (bottom + top) * 0.5), surface);
 }
 

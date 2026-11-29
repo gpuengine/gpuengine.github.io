@@ -65,11 +65,15 @@ function pushCornerRoadFill(vertices, offset, { pointAt, arc }, roadColor) {
   return offset;
 }
 
-function pushCornerCurbFace(vertices, offset, { segmentLength, pointAt, arc }, curbHeight) {
+function pushCornerCurbFace(vertices, offset, { segmentLength, sidewalkWidth, pointAt, arc }, curbHeight) {
   const curbLine = [...arc, [segmentLength, 0]];
+  const sidewalkInterior = pointAt([segmentLength * 0.55, sidewalkWidth * 0.55], 0);
+  const surface = { color: CORNER_CURB_CONCRETE, material: MATERIAL.PLASTER, variant: 0.1, occlusion: 0.92 };
   for (let index = 0; index < curbLine.length - 1; index++) {
     const from = curbLine[index], to = curbLine[index + 1];
-    offset = pushQuad(vertices, offset, pointAt(from, 0), pointAt(to, 0), pointAt(to, curbHeight), pointAt(from, curbHeight), CORNER_CURB_CONCRETE, MATERIAL.PLASTER, 0.1, 0.92);
+    const corners = [pointAt(from, 0), pointAt(to, 0), pointAt(to, curbHeight), pointAt(from, curbHeight)];
+    const outward = subtractPoints(averagePoints(corners), sidewalkInterior);
+    offset = pushFacingQuad(vertices, offset, ...corners, [outward[0], 0, outward[2]], surface);
   }
   return offset;
 }
@@ -99,11 +103,13 @@ function pushCrossStreetCurb(vertices, offset, { side, sidewalkWidth, pointAt },
   if (reachFromCurb <= sidewalkWidth) return offset;
   const curbStart = [-CROSS_STREET_CURB_SETBACK_METERS, sidewalkWidth];
   const curbEnd = [-CROSS_STREET_CURB_SETBACK_METERS, reachFromCurb];
-  offset = pushQuad(
+  const towardCrossStreet = subtractPoints(pointAt([curbStart[0] - 1, curbStart[1]], 0), pointAt(curbStart, 0));
+  offset = pushFacingQuad(
     vertices, offset,
     pointAt(curbStart, CROSS_STREET_CURB_BOTTOM_METERS), pointAt(curbEnd, CROSS_STREET_CURB_BOTTOM_METERS),
     pointAt(curbEnd, CROSS_STREET_CURB_TOP_METERS), pointAt(curbStart, CROSS_STREET_CURB_TOP_METERS),
-    CORNER_CURB_CONCRETE, MATERIAL.PLASTER, 0.1, 0.92
+    towardCrossStreet,
+    { color: CORNER_CURB_CONCRETE, material: MATERIAL.PLASTER, variant: 0.1, occlusion: 0.92 }
   );
   return pushGroundQuad(
     vertices, offset,

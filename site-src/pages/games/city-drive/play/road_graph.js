@@ -2,13 +2,61 @@
 // Copyright (C) 2026 Abhishek Sengar
 
 const SEG_LENGTH = 4.2;
-const LANE_OFFSET = 2.45;
-const BOULEVARD_LANE_OFFSET = 4.65;
+const LANE_OFFSET = 2.2;
+const BOULEVARD_LANE_OFFSET = 5.6;
 
-const BOULEVARD_HALF_WIDTH_THRESHOLD = 6.5;
+const BOULEVARD_HALF_WIDTH_THRESHOLD = (STREET_ROAD_HALF_WIDTH_METERS + BOULEVARD_ROAD_HALF_WIDTH_METERS) * 0.5;
+const JUNCTION_ARM_CLEARANCE_METERS = STREET_ROAD_HALF_WIDTH_METERS + ROAD_SHOULDER_WIDTH_METERS;
+const JUNCTION_MIN_RADIUS_METERS = 13.0;
+const JUNCTION_MAX_RADIUS_METERS = 21.0;
 const GRAPH_EVICT_DISTANCE = 1400;
 const BAND_REACH = 52.0;
 const FAR_REACH = 112.0;
+const GARDEN_DRIVE_CHANCE = 0.3;
+const GARDEN_DRIVE_CONTINUE_CHANCE = 0.55;
+const SHARP_BEND_CHANCE = 0.5;
+const SHARP_BEND_MIN_LEAD_IN_SEGMENTS = 12;
+const SHARP_BEND_LEAD_IN_JITTER_SEGMENTS = 5;
+const SHARP_BEND_LEAD_OUT_SEGMENTS = 12;
+const SHARP_BEND_SCENERY_MARGIN_SEGMENTS = 8;
+const SHARP_BEND_INSIDE_REACH_SEGMENTS = 2;
+const SHARP_BEND_STRAIGHTEN_SEGMENTS = 2;
+const SHARP_CURVATURE_PER_METER = 1 / 62;
+const SHARP_BEND_ADVISORY_SPEEDS = Object.freeze({ hairpin: 60 / 3.6, chicane: 75 / 3.6, esses: 75 / 3.6 });
+const SHARP_BEND_SHAPES = Object.freeze([
+  Object.freeze({
+    kind: "hairpin",
+    weight: 0.4,
+    blockCount: 5,
+    turns: Object.freeze([
+      { angleRadians: -Math.PI / 2, segments: 10 },
+      { angleRadians: 0, segments: 4 },
+      { angleRadians: Math.PI, segments: 20 },
+      { angleRadians: 0, segments: 4 },
+      { angleRadians: -Math.PI / 2, segments: 10 }
+    ])
+  }),
+  Object.freeze({
+    kind: "chicane",
+    weight: 0.3,
+    blockCount: 4,
+    turns: Object.freeze([
+      { angleRadians: 1.3, segments: 9 },
+      { angleRadians: 0, segments: 2 },
+      { angleRadians: -1.3, segments: 9 }
+    ])
+  }),
+  Object.freeze({
+    kind: "esses",
+    weight: 0.3,
+    blockCount: 4,
+    turns: Object.freeze([
+      { angleRadians: 0.9, segments: 7 },
+      { angleRadians: -1.8, segments: 12 },
+      { angleRadians: 0.9, segments: 7 }
+    ])
+  })
+]);
 
 const roadGraph = {
   junctions: new Map(),
@@ -54,9 +102,9 @@ function junctionRadius(junction) {
   let need = 0;
   for (const arm of junction.arms) {
     const sectorAngle = Math.min(armAngleGaps(junction, arm).left, Math.PI);
-    need = Math.max(need, 8.6 / Math.sin(sectorAngle * 0.5));
+    need = Math.max(need, JUNCTION_ARM_CLEARANCE_METERS / Math.sin(sectorAngle * 0.5));
   }
-  return clamp(need + 0.6, 11.5, 18.0);
+  return clamp(need + 0.6, JUNCTION_MIN_RADIUS_METERS, JUNCTION_MAX_RADIUS_METERS);
 }
 
 function createJunction(x, z, backHeading, rng) {
@@ -102,8 +150,9 @@ function streetNameForHeading(heading, rng) {
   return `${-Math.sin(heading) < 0 ? "W" : "E"} ${streetNumber}${suffix} ST`;
 }
 
-function generateEdgeNodes(startX, startZ, startHeading, indexBase, blockCount, rng) {
+function generateEdgeNodes(startX, startZ, startHeading, indexBase, blockCount, rng, bendPlan = null) {
   const segCount = blockCount * MANHATTAN_BLOCK_PERIOD - 3;
+  const bendCurvatures = bendPlan ? scheduleBendCurvatures(bendPlan) : [];
   const nodes = [];
   let heading = startHeading;
   let curvature = 0;
@@ -113,26 +162,117 @@ function generateEdgeNodes(startX, startZ, startHeading, indexBase, blockCount, 
   for (let i = 0; i <= segCount; i++) {
     const nodeIndex = indexBase + 3 + i;
     const inBlock = nodeIndex % MANHATTAN_BLOCK_PERIOD;
-    if (inBlock === 0) {
-      if (rng() < 0.45) {
+    const bendStep = bendPlan ? i - bendPlan.firstSegment : -1;
+    const isInBend = bendStep >= 0 && bendStep < bendCurvatures.length;
+    if (isInBend) {
+      curvature = bendCurvatures[bendStep];
+      targetCurvature = 0;
+    } else if (isStraighteningAroundBend(bendPlan, i)) {
+      curvature = 0;
+      targetCurvature = 0;
+    } else {
+      if (inBlock === 0) {
+        if (rng() < 0.45) {
+          targetCurvature = 0.0;
+        } else {
+          const headingDrift = heading - startHeading;
+          const turnSign = rng() > 0.5 ? 1 : -1;
+          targetCurvature = (Math.abs(headingDrift) > 0.26 ? -Math.sign(headingDrift) : turnSign) * 0.008;
+        }
+      } else if (inBlock >= 6 && i > 3) {
         targetCurvature = 0.0;
-      } else {
-        const headingDrift = heading - startHeading;
-        const turnSign = rng() > 0.5 ? 1 : -1;
-        targetCurvature = (Math.abs(headingDrift) > 0.26 ? -Math.sign(headingDrift) : turnSign) * 0.008;
       }
-    } else if (inBlock >= 6 && i > 3) {
-      targetCurvature = 0.0;
+      curvature = lerp(curvature, targetCurvature - (heading - startHeading) * 0.006, 0.075);
     }
-    curvature = lerp(curvature, targetCurvature - (heading - startHeading) * 0.006, 0.075);
     const node = makeRoadNode(x, z, heading, nodeIndex);
     node.curvature = curvature;
     nodes.push(node);
-    heading = clamp(heading + curvature * SEG_LENGTH, startHeading - 0.42, startHeading + 0.42);
+    heading += curvature * SEG_LENGTH;
+    if (!isInBend) heading = clamp(heading, startHeading - 0.42, startHeading + 0.42);
     x += -Math.sin(heading) * SEG_LENGTH;
     z += -Math.cos(heading) * SEG_LENGTH;
   }
   return nodes;
+}
+
+function isStraighteningAroundBend(bendPlan, segmentIndex) {
+  if (!bendPlan) return false;
+  const isJustBefore = segmentIndex >= bendPlan.firstSegment - SHARP_BEND_STRAIGHTEN_SEGMENTS && segmentIndex < bendPlan.firstSegment;
+  const isJustAfter = segmentIndex === bendPlan.lastSegment + 1;
+  return isJustBefore || isJustAfter;
+}
+
+function scheduleBendCurvatures(bendPlan) {
+  const curvatures = [];
+  for (const turn of bendPlan.shape.turns) {
+    const curvature = bendPlan.mirrorSign * turn.angleRadians / (turn.segments * SEG_LENGTH);
+    for (let step = 0; step < turn.segments; step++) curvatures.push(curvature);
+  }
+  return curvatures;
+}
+
+function planSharpBend(indexBase, rng) {
+  if (rng() >= SHARP_BEND_CHANCE) return null;
+  const shape = pickSharpBendShape(rng());
+  const mirrorSign = rng() < 0.5 ? 1 : -1;
+  const firstSegment = SHARP_BEND_MIN_LEAD_IN_SEGMENTS + Math.floor(rng() * SHARP_BEND_LEAD_IN_JITTER_SEGMENTS);
+  const segmentCount = shape.turns.reduce((total, turn) => total + turn.segments, 0);
+  const lastSegment = firstSegment + segmentCount - 1;
+  const edgeSegmentCount = shape.blockCount * MANHATTAN_BLOCK_PERIOD - 3;
+  if (lastSegment + SHARP_BEND_LEAD_OUT_SEGMENTS > edgeSegmentCount) return null;
+  const firstNodeIndex = indexBase + 3 + firstSegment - SHARP_BEND_SCENERY_MARGIN_SEGMENTS;
+  const lastNodeIndex = indexBase + 3 + lastSegment + SHARP_BEND_SCENERY_MARGIN_SEGMENTS;
+  for (let nodeIndex = firstNodeIndex; nodeIndex <= lastNodeIndex; nodeIndex++) {
+    if (getViaductProfile(nodeIndex).isViaduct) return null;
+  }
+  return { shape, mirrorSign, firstSegment, lastSegment, firstNodeIndex, lastNodeIndex };
+}
+
+function pickSharpBendShape(roll) {
+  let remaining = roll;
+  for (const shape of SHARP_BEND_SHAPES) {
+    remaining -= shape.weight;
+    if (remaining < 0) return shape;
+  }
+  return SHARP_BEND_SHAPES[SHARP_BEND_SHAPES.length - 1];
+}
+
+function describeEdgeSharpBend(bendPlan) {
+  if (!bendPlan) return null;
+  return {
+    kind: bendPlan.shape.kind,
+    firstSegment: bendPlan.firstSegment,
+    lastSegment: bendPlan.lastSegment,
+    firstNodeIndex: bendPlan.firstNodeIndex,
+    lastNodeIndex: bendPlan.lastNodeIndex
+  };
+}
+
+function findSharpBendAhead(edge, edgePosition, travelDirection) {
+  const bend = edge && edge.sharpBend;
+  if (!bend) return null;
+  const entry = travelDirection > 0 ? bend.firstSegment : bend.lastSegment + 1;
+  const exit = travelDirection > 0 ? bend.lastSegment + 1 : bend.firstSegment;
+  const segmentsToEntry = (entry - edgePosition) * travelDirection;
+  const segmentsToExit = (exit - edgePosition) * travelDirection;
+  if (segmentsToExit <= 0) return null;
+  return {
+    kind: bend.kind,
+    isInside: segmentsToEntry <= 0,
+    distanceMeters: Math.max(0, segmentsToEntry) * SEG_LENGTH,
+    advisorySpeed: SHARP_BEND_ADVISORY_SPEEDS[bend.kind]
+  };
+}
+
+function speedCapApproachingBend(bendAhead, decelerationPerSecond) {
+  if (!bendAhead) return Infinity;
+  const advisory = bendAhead.advisorySpeed;
+  return Math.sqrt(advisory * advisory + 2.0 * decelerationPerSecond * bendAhead.distanceMeters);
+}
+
+function isNodeIndexInSharpBend(edge, nodeIndex) {
+  const bend = edge && edge.sharpBend;
+  return !!bend && nodeIndex >= bend.firstNodeIndex && nodeIndex <= bend.lastNodeIndex;
 }
 
 function edgePathIsClear(nodes, probeX, probeZ, fromJunction, relax = 1.0) {
@@ -191,16 +331,48 @@ function assignEdgeZones(edge) {
     node.hidesRightFarCity = i < Math.max(farCityClearStart.right, 6) || i >= segmentCount - Math.max(farCityClearEnd.right, 6);
     node.info = getManhattanBlockInfo(node.index, edge);
   }
+  if (edge.sharpBend) clearSceneryAroundSharpBend(edge);
+}
+
+function clearSceneryAroundSharpBend(edge) {
+  for (let i = 0; i <= edge.segmentCount; i++) {
+    const node = edge.nodes[i];
+    if (!node.info.isSharpBend) continue;
+    node.hidesLeftFarCity = true;
+    node.hidesRightFarCity = true;
+    const insideSide = sharpCurveInsideSideNear(edge, i);
+    if (insideSide < 0) node.cornerClearsLeftSide = node.hidesLeftSide = true;
+    if (insideSide > 0) node.cornerClearsRightSide = node.hidesRightSide = true;
+  }
+}
+
+function sharpCurveInsideSideNear(edge, segmentIndex) {
+  const first = Math.max(0, segmentIndex - SHARP_BEND_INSIDE_REACH_SEGMENTS);
+  const last = Math.min(edge.segmentCount, segmentIndex + SHARP_BEND_INSIDE_REACH_SEGMENTS);
+  let strongest = 0;
+  for (let i = first; i <= last; i++) {
+    const curvature = edge.nodes[i].curvature || 0;
+    if (Math.abs(curvature) >= SHARP_CURVATURE_PER_METER && Math.abs(curvature) > Math.abs(strongest)) strongest = curvature;
+  }
+  return strongest > 0 ? -1 : strongest < 0 ? 1 : 0;
+}
+
+function sharpCurveOutsideSide(node) {
+  const curvature = node.curvature || 0;
+  if (Math.abs(curvature) < SHARP_CURVATURE_PER_METER) return 0;
+  return curvature > 0 ? 1 : -1;
 }
 
 function createEdgeFromArm(junction, arm, relax = 1.0) {
   const rng = makeRng(roadGraph.seedBase + roadGraph.nextId * 7919 + junction.id * 131);
   for (let attempt = 0; attempt < 4; attempt++) {
-    const blockCount = rng() < 0.5 ? 4 : 3;
     const firstBlock = roadGraph.nextBlock;
+    const indexBase = firstBlock * MANHATTAN_BLOCK_PERIOD;
+    const bendPlan = planSharpBend(indexBase, rng);
+    const blockCount = bendPlan ? bendPlan.shape.blockCount : (rng() < 0.5 ? 4 : 3);
     const startX = junction.x - Math.sin(arm.heading) * junction.radius;
     const startZ = junction.z - Math.cos(arm.heading) * junction.radius;
-    const nodes = generateEdgeNodes(startX, startZ, arm.heading, firstBlock * MANHATTAN_BLOCK_PERIOD, blockCount, rng);
+    const nodes = generateEdgeNodes(startX, startZ, arm.heading, indexBase, blockCount, rng, bendPlan);
     const last = nodes[nodes.length - 1];
     const probeX = last.x - Math.sin(last.heading) * 15;
     const probeZ = last.z - Math.cos(last.heading) * 15;
@@ -227,7 +399,9 @@ function createEdgeFromArm(junction, arm, relax = 1.0) {
       lastBlock: firstBlock + blockCount - 1,
       name: identity.name,
       streetId: identity.streetId,
-      districtIndex: identity.districtIndex
+      districtIndex: identity.districtIndex,
+      isGardenDrive: identity.isGardenDrive,
+      sharpBend: describeEdgeSharpBend(bendPlan)
     };
     farJunction.entryEdge = edge;
     arm.edge = edge;
@@ -244,18 +418,21 @@ function createEdgeFromArm(junction, arm, relax = 1.0) {
 
 function streetIdentityForArm(junction, arm, edgeId, freshStreetName) {
   const continuedEdge = arm.straight ? junction.entryEdge : null;
+  const neighbouringDistricts = new Set(junction.arms.filter(other => other.edge).map(other => other.edge.districtIndex));
   if (continuedEdge) {
+    neighbouringDistricts.add(continuedEdge.districtIndex);
     return {
       name: continuedEdge.name,
       streetId: continuedEdge.streetId,
-      districtIndex: continuedEdge.districtIndex
+      districtIndex: chooseDistrictAvoiding(neighbouringDistricts, seededRandom(edgeId * 13.7 + 0.31)),
+      isGardenDrive: continuedEdge.isGardenDrive && seededRandom(edgeId * 3.91 + 0.73) < GARDEN_DRIVE_CONTINUE_CHANCE
     };
   }
-  const neighbouringDistricts = new Set(junction.arms.filter(other => other.edge).map(other => other.edge.districtIndex));
   return {
     name: freshStreetName,
     streetId: edgeId,
-    districtIndex: chooseDistrictAvoiding(neighbouringDistricts, seededRandom(edgeId * 13.7 + 0.31))
+    districtIndex: chooseDistrictAvoiding(neighbouringDistricts, seededRandom(edgeId * 13.7 + 0.31)),
+    isGardenDrive: seededRandom(edgeId * 5.27 + 0.19) < GARDEN_DRIVE_CHANCE
   };
 }
 

@@ -12,7 +12,7 @@ const BIOMES = [
     sunIntensity: 1.14,
     nightFactor: 0.08,
     weatherWetness: 0.0,
-    roadColor: [0.16, 0.17, 0.20],
+    roadColor: [0.21, 0.22, 0.24],
     shoulderColor: [0.62, 0.63, 0.65],
     stripeColor: [0.98, 0.80, 0.22],
     waterColor: [0.12, 0.44, 0.66]
@@ -27,7 +27,7 @@ const BIOMES = [
     sunIntensity: 1.24,
     nightFactor: 0.0,
     weatherWetness: 0.0,
-    roadColor: [0.18, 0.19, 0.22],
+    roadColor: [0.24, 0.25, 0.27],
     shoulderColor: [0.66, 0.67, 0.69],
     stripeColor: [0.98, 0.82, 0.24],
     waterColor: [0.08, 0.50, 0.74]
@@ -69,7 +69,7 @@ const BIOMES = [
     skyHorizon: [0.032, 0.048, 0.105],
     sunColor: [0.68, 0.82, 1.0],
     sunDir: [0.28, 0.34, -0.89],
-    sunIntensity: 0.32,
+    sunIntensity: 0.2,
     nightFactor: 1.0,
     weatherWetness: 0.26,
     roadColor: [0.10, 0.11, 0.15],

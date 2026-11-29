@@ -1,15 +1,22 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (C) 2026 Abhishek Sengar
 
-const JUNCTION_PAD_SIDES = 32;
-const JUNCTION_PAD_INNER_RING_FRACTION = 0.5;
 const JUNCTION_PAD_SURFACE_DROP_METERS = 0.015;
-const JUNCTION_PAD_COVERAGE_MARGIN_METERS = 0.6;
 const JUNCTION_PAD_OVERLAP_METERS = 0.4;
+const JUNCTION_CORNER_FILLET_RADIUS_METERS = 6.5;
+const JUNCTION_CORNER_FILLET_STEPS = 6;
+const JUNCTION_PARALLEL_CURB_SINE = 0.04;
+const JUNCTION_DEAD_END_SECTOR_RADIANS = Math.PI * 1.75;
+const JUNCTION_STRAIGHT_CORNER_RADIANS = Math.PI - 0.01;
+const JUNCTION_DUPLICATE_POINT_METERS = 0.02;
 const JUNCTION_CURB_FACE_DEPTH_METERS = 0.55;
 const JUNCTION_CORNER_CURB_HEIGHT_METERS = 0.18;
+const JUNCTION_CURB_ROADWARD_NUDGE_METERS = 0.004;
+const JUNCTION_CURB_CAP_RAISE_METERS = 0.003;
 const JUNCTION_WIDE_SECTOR_RADIANS = Math.PI * 1.05;
 const JUNCTION_POCKET_PARK_BENCH_SLOT = 2;
+const JUNCTION_STOP_LINE_NEAR_METERS = 3.4;
+const JUNCTION_STOP_LINE_FAR_METERS = 3.8;
 const POCKET_PARK_CORNER_SHARE = 0.22;
 const JUNCTION_LOT_CANDIDATES_NARROW = [[0.5, 21], [0.5, 37], [0.5, 53], [0.3, 30], [0.7, 30]];
 const JUNCTION_LOT_CANDIDATES_WIDE = [[0.25, 23], [0.5, 23], [0.75, 23], [0.38, 40], [0.62, 40], [0.5, 56]];
@@ -17,7 +24,7 @@ const JUNCTION_LOT_CANDIDATES_WIDE = [[0.25, 23], [0.5, 23], [0.75, 23], [0.38, 
 function buildJunctionGeometry(junction, slotBuffer) {
   junction.obstacles = [];
   junction.cornerLandTriangles = [];
-  return collectObstacles(junction.obstacles, () => pushJunction(junction, slotBuffer), junction.y);
+  return withCoplanarBoxSeparation(() => collectObstacles(junction.obstacles, () => pushJunction(junction, slotBuffer), junction.y));
 }
 
 function pushJunction(junction, slotBuffer) {
@@ -32,7 +39,7 @@ function pushJunction(junction, slotBuffer) {
   };
 
   const arms = junction.arms.filter(a => a.edge);
-  offset = pushJunctionPad(slotBuffer, offset, plaza, junctionPadCoverageRadius(junction, arms));
+  offset = pushJunctionPad(slotBuffer, offset, plaza);
 
   const armCount = arms.length;
   for (const arm of arms) offset = pushJunctionArmApproach(slotBuffer, offset, arm);
@@ -46,27 +53,14 @@ function pushJunction(junction, slotBuffer) {
   return offset / FLOATS_PER_VERT;
 }
 
-function junctionPadCoverageRadius(junction, arms) {
-  const widestRoadCornerDistance = arms.reduce(
-    (farthest, arm) => Math.max(farthest, Math.hypot(junction.radius, armEndNode(arm, 0).info.roadHalfWidth)), junction.radius);
-  return widestRoadCornerDistance + JUNCTION_PAD_COVERAGE_MARGIN_METERS;
-}
-
-function pushJunctionPad(vertices, offset, { junction, roadColor, pointAtHeading }, coverageRadius) {
-  const surfaceHeight = -JUNCTION_PAD_SURFACE_DROP_METERS;
-  const center = [junction.x, junction.y + surfaceHeight, junction.z];
-  const innerRadius = coverageRadius * JUNCTION_PAD_INNER_RING_FRACTION;
-  const pushPadTriangle = (pointA, pointB, pointC) => pushGroundTriangle(vertices, offset, pointA, pointB, pointC, roadColor, MATERIAL.PAVING, 0.35, 1.0);
-  for (let slice = 0; slice < JUNCTION_PAD_SIDES; slice++) {
-    const sliceStart = (slice / JUNCTION_PAD_SIDES) * Math.PI * 2;
-    const sliceEnd = ((slice + 1) / JUNCTION_PAD_SIDES) * Math.PI * 2;
-    const innerStart = pointAtHeading(sliceStart, innerRadius, surfaceHeight);
-    const innerEnd = pointAtHeading(sliceEnd, innerRadius, surfaceHeight);
-    const outerStart = pointAtHeading(sliceStart, coverageRadius, surfaceHeight);
-    const outerEnd = pointAtHeading(sliceEnd, coverageRadius, surfaceHeight);
-    offset = pushPadTriangle(center, innerStart, innerEnd);
-    offset = pushPadTriangle(innerStart, outerStart, outerEnd);
-    offset = pushPadTriangle(innerStart, outerEnd, innerEnd);
+function pushJunctionPad(vertices, offset, { junction, roadColor }) {
+  const surfaceHeight = junction.y - JUNCTION_PAD_SURFACE_DROP_METERS;
+  const center = [junction.x, surfaceHeight, junction.z];
+  const outline = junctionRoadOutline(junction);
+  for (let index = 0; index < outline.length; index++) {
+    const [fromX, fromZ] = outline[index];
+    const [toX, toZ] = outline[(index + 1) % outline.length];
+    offset = pushGroundTriangle(vertices, offset, center, [fromX, surfaceHeight, fromZ], [toX, surfaceHeight, toZ], roadColor, MATERIAL.PAVING, 0.35, 1.0);
   }
   return offset;
 }
@@ -86,20 +80,13 @@ function pushJunctionArmApproach(vertices, offset, arm) {
       offset = pushGroundQuad(vertices, offset, pointOnArm(0.4, stripeLeft, ZEBRA_STRIPE_HEIGHT_METERS), pointOnArm(3.0, stripeLeft, ZEBRA_STRIPE_HEIGHT_METERS), pointOnArm(3.0, stripeRight, ZEBRA_STRIPE_HEIGHT_METERS), pointOnArm(0.4, stripeRight, ZEBRA_STRIPE_HEIGHT_METERS), ZEBRA_STRIPE_COLOR, MATERIAL.PAVING, 0.2, 1.05);
     }
     const stopLineOuter = -(halfWidth - 0.4);
-    offset = pushGroundQuad(vertices, offset, pointOnArm(3.4, stopLineOuter, ZEBRA_STRIPE_HEIGHT_METERS), pointOnArm(3.8, stopLineOuter, ZEBRA_STRIPE_HEIGHT_METERS), pointOnArm(3.8, -0.2, ZEBRA_STRIPE_HEIGHT_METERS), pointOnArm(3.4, -0.2, ZEBRA_STRIPE_HEIGHT_METERS), ZEBRA_STRIPE_COLOR, MATERIAL.PAVING, 0.2, 1.1);
-    return offset;
+    return pushGroundQuad(vertices, offset, pointOnArm(JUNCTION_STOP_LINE_NEAR_METERS, stopLineOuter, ZEBRA_STRIPE_HEIGHT_METERS), pointOnArm(JUNCTION_STOP_LINE_FAR_METERS, stopLineOuter, ZEBRA_STRIPE_HEIGHT_METERS), pointOnArm(JUNCTION_STOP_LINE_FAR_METERS, -0.2, ZEBRA_STRIPE_HEIGHT_METERS), pointOnArm(JUNCTION_STOP_LINE_NEAR_METERS, -0.2, ZEBRA_STRIPE_HEIGHT_METERS), ZEBRA_STRIPE_COLOR, MATERIAL.PAVING, 0.2, 1.1);
   });
-
-  const inboundHeading = arm.heading + Math.PI;
-  offset = pushManhattanTrafficSignal(vertices, offset, node.x, node.y, node.z, inboundHeading, 1, halfWidth);
   return offset;
 }
 
 function describeJunctionCorner({ junction }, arms, cornerIndex) {
-  const armCount = arms.length;
-  const firstArm = arms[cornerIndex];
-  const nextArm = arms[(cornerIndex + 1) % armCount];
-  const sectorAngle = armCount === 1 ? Math.PI * 2 : (normalizeAngle(nextArm.angle - firstArm.angle) || Math.PI * 2);
+  const { firstArm, nextArm, sectorAngle } = describeCornerArms(arms, cornerIndex);
   return {
     firstArm,
     nextArm,
@@ -127,42 +114,63 @@ function pushCornerGround(vertices, offset, plaza, corner) {
     offset = pushGroundTriangle(vertices, offset, fanCenter, boundary[step], nextBoundaryPoint, cornerSurface.color, cornerSurface.material, cornerSurface.variant, 0.96);
     plaza.junction.cornerLandTriangles.push([fanCenter, boundary[step], nextBoundaryPoint].map(point => [point[0], point[2]]));
   }
-  offset = pushCurbFace(vertices, offset, curbLine);
+  offset = pushCurbFace(vertices, offset, curbLine, fanCenter);
   offset = pushJunctionCurbCap(vertices, offset, curbLine, fanCenter);
   const skirtDepth = 2.78;
-  return pushQuad(vertices, offset, firstBandCorner, nextBandCorner, [nextBandCorner[0], nextBandCorner[1] - skirtDepth, nextBandCorner[2]], [firstBandCorner[0], firstBandCorner[1] - skirtDepth, firstBandCorner[2]], [0.40, 0.40, 0.41], MATERIAL.STONE, 0.1, 0.8);
+  const skirtOutward = subtractPoints(averagePoints([firstBandCorner, nextBandCorner]), fanCenter);
+  return pushFacingQuad(
+    vertices, offset,
+    firstBandCorner, nextBandCorner, [nextBandCorner[0], nextBandCorner[1] - skirtDepth, nextBandCorner[2]], [firstBandCorner[0], firstBandCorner[1] - skirtDepth, firstBandCorner[2]],
+    [skirtOutward[0], 0, skirtOutward[2]],
+    { color: [0.40, 0.40, 0.41], material: MATERIAL.STONE, variant: 0.1, occlusion: 0.8 }
+  );
 }
 
-function pushCurbFace(vertices, offset, curbTopPoints) {
-  const below = (point) => [point[0], point[1] - JUNCTION_CURB_FACE_DEPTH_METERS, point[2]];
+function pushCurbFace(vertices, offset, curbTopPoints, landCenter) {
   for (let step = 0; step < curbTopPoints.length - 1; step++) {
     const curbFrom = curbTopPoints[step], curbTo = curbTopPoints[step + 1];
-    offset = pushQuad(vertices, offset, curbFrom, curbTo, below(curbTo), below(curbFrom), CORNER_CURB_CONCRETE, MATERIAL.PLASTER, 0.1, 0.9);
+    const inland = inlandCurbDirection(curbFrom, curbTo, landCenter);
+    const roadward = (point, drop) => [
+      point[0] - inland[0] * JUNCTION_CURB_ROADWARD_NUDGE_METERS,
+      point[1] - drop,
+      point[2] - inland[1] * JUNCTION_CURB_ROADWARD_NUDGE_METERS
+    ];
+    offset = pushFacingQuad(
+      vertices, offset,
+      roadward(curbFrom, 0), roadward(curbTo, 0), roadward(curbTo, JUNCTION_CURB_FACE_DEPTH_METERS), roadward(curbFrom, JUNCTION_CURB_FACE_DEPTH_METERS),
+      [-inland[0], 0, -inland[1]],
+      { color: CORNER_CURB_CONCRETE, material: MATERIAL.PLASTER, variant: 0.1, occlusion: 0.9 }
+    );
   }
   return offset;
 }
 
 function pushJunctionCurbCap(vertices, offset, curbTopPoints, landCenter) {
-  const lift = (point) => [point[0], point[1] + CURB_CAP_LIFT_METERS, point[2]];
+  const capLift = CURB_CAP_LIFT_METERS + JUNCTION_CURB_CAP_RAISE_METERS;
   for (let step = 0; step < curbTopPoints.length - 1; step++) {
     const curbFrom = curbTopPoints[step], curbTo = curbTopPoints[step + 1];
-    const inland = inlandCurbOffset(curbFrom, curbTo, landCenter);
-    const shift = (point) => [point[0] + inland[0], point[1] + CURB_CAP_LIFT_METERS, point[2] + inland[1]];
-    offset = pushGroundQuad(vertices, offset, lift(curbFrom), lift(curbTo), shift(curbTo), shift(curbFrom), CORNER_CURB_CONCRETE, MATERIAL.PLASTER, 0.1, 1.0);
+    const inland = inlandCurbDirection(curbFrom, curbTo, landCenter);
+    const shiftInland = (point, distance) => [point[0] + inland[0] * distance, point[1] + capLift, point[2] + inland[1] * distance];
+    offset = pushGroundQuad(
+      vertices, offset,
+      shiftInland(curbFrom, -JUNCTION_CURB_ROADWARD_NUDGE_METERS), shiftInland(curbTo, -JUNCTION_CURB_ROADWARD_NUDGE_METERS),
+      shiftInland(curbTo, CURB_CAP_WIDTH), shiftInland(curbFrom, CURB_CAP_WIDTH),
+      CORNER_CURB_CONCRETE, MATERIAL.PLASTER, 0.1, 1.0
+    );
   }
   return offset;
 }
 
-function inlandCurbOffset(curbFrom, curbTo, landCenter) {
+function inlandCurbDirection(curbFrom, curbTo, landCenter) {
   const directionX = curbTo[0] - curbFrom[0], directionZ = curbTo[2] - curbFrom[2];
   const length = Math.hypot(directionX, directionZ) || 1;
-  let normalX = -directionZ / length, normalZ = directionX / length;
+  const normalX = -directionZ / length, normalZ = directionX / length;
   const towardLand = (landCenter[0] - curbFrom[0]) * normalX + (landCenter[2] - curbFrom[2]) * normalZ;
-  if (towardLand < 0) { normalX = -normalX; normalZ = -normalZ; }
-  return [normalX * CURB_CAP_WIDTH, normalZ * CURB_CAP_WIDTH];
+  return towardLand < 0 ? [-normalX, -normalZ] : [normalX, normalZ];
 }
 
-function traceCornerBoundary({ padRadius, pointAtHeading }, corner) {
+function traceCornerBoundary({ junction, padRadius, pointAtHeading }, corner) {
+  const plazaHeight = junction.y;
   const { firstArm, nextArm, sectorAngle, firstArmClearSegments, nextArmClearSegments } = corner;
   const firstArmSign = armOutwardSign(firstArm);
   const nextArmSign = armOutwardSign(nextArm);
@@ -200,23 +208,11 @@ function traceCornerBoundary({ padRadius, pointAtHeading }, corner) {
     nextArmCurb.push(curbPoint);
   }
 
-  const innerArcPoints = traceCornerCurbArc(padRadius, pointAtHeading, corner).slice(1, -1);
-  for (const arcPoint of innerArcPoints) boundary.push(arcPoint);
-  const curbLine = [...nextArmCurb, ...innerArcPoints, ...firstArmCurb];
+  const curbHeight3d = (point) => [point[0], plazaHeight + curbHeight, point[1]];
+  const innerCurbPoints = junctionCornerCurbPath(corner).slice(1, -1).reverse().map(curbHeight3d);
+  for (const curbPoint of innerCurbPoints) boundary.push(curbPoint);
+  const curbLine = [...nextArmCurb, ...innerCurbPoints, ...firstArmCurb];
   return { boundary, curbLine, firstBandCorner, nextBandCorner };
-}
-
-function traceCornerCurbArc(padRadius, pointAtHeading, { firstArm, nextArm, sectorAngle }) {
-  const maxArcSine = 0.95;
-  const arcStepRadians = 0.25;
-  const arcStart = firstArm.heading + Math.asin(Math.min(maxArcSine, armEndNode(firstArm, 0).info.roadHalfWidth / padRadius));
-  const arcEnd = firstArm.heading + sectorAngle - Math.asin(Math.min(maxArcSine, armEndNode(nextArm, 0).info.roadHalfWidth / padRadius));
-  const arcSteps = Math.max(2, Math.ceil((arcEnd - arcStart) / arcStepRadians));
-  const arcPoints = [];
-  for (let step = arcSteps; step >= 0; step--) {
-    arcPoints.push(pointAtHeading(arcStart + (arcEnd - arcStart) * (step / arcSteps), padRadius + JUNCTION_PAD_OVERLAP_METERS, JUNCTION_CORNER_CURB_HEIGHT_METERS));
-  }
-  return arcPoints;
 }
 
 function pushCornerLots(vertices, offset, plaza, corner, maxLotsPerCorner) {
@@ -231,7 +227,7 @@ function pushCornerLots(vertices, offset, plaza, corner, maxLotsPerCorner) {
     const candidate = pointAtHeading(heading, padRadius + distanceFromPad, 0);
     const firstArmClearance = distanceToArmCenterline(firstArm, candidate[0], candidate[2], firstArmClearSegments + 6);
     const nextArmClearance = distanceToArmCenterline(nextArm, candidate[0], candidate[2], nextArmClearSegments + 6);
-    const requiredClearance = 8.6 + size * 0.72 + 1.5;
+    const requiredClearance = JUNCTION_ARM_CLEARANCE_METERS + size * 0.72 + 1.5;
     if (firstArmClearance < requiredClearance || nextArmClearance < requiredClearance) continue;
     if (isLotOnAnotherRoad(candidate, size, junction)) continue;
     const alongFirstArm = (candidate[0] - junction.x) * -Math.sin(firstArm.heading) + (candidate[2] - junction.z) * -Math.cos(firstArm.heading);
@@ -276,4 +272,134 @@ function distanceToArmCenterline(arm, x, z, lastStep) {
     closestDistance = Math.min(closestDistance, Math.hypot(node.x - x, node.z - z));
   }
   return closestDistance;
+}
+
+function describeCornerArms(arms, cornerIndex) {
+  const armCount = arms.length;
+  const firstArm = arms[cornerIndex];
+  const nextArm = arms[(cornerIndex + 1) % armCount];
+  const sectorAngle = armCount === 1 ? Math.PI * 2 : (normalizeAngle(nextArm.angle - firstArm.angle) || Math.PI * 2);
+  return { firstArm, nextArm, sectorAngle };
+}
+
+function junctionRoadOutline(junction) {
+  const arms = junction.arms.filter(arm => arm.edge);
+  if (arms.length === 0) return [];
+  const cornerCount = arms.length;
+  const outline = [];
+  for (let cornerIndex = 0; cornerIndex < cornerCount; cornerIndex++) {
+    const corner = describeCornerArms(arms, cornerIndex);
+    const firstMouth = armMouthCurb(corner.firstArm, -1);
+    const nextMouth = armMouthCurb(corner.nextArm, 1);
+    outline.push(stepAlong(firstMouth.point, firstMouth.inward, -JUNCTION_PAD_OVERLAP_METERS));
+    outline.push(...junctionCornerCurbPath(corner));
+    outline.push(stepAlong(nextMouth.point, nextMouth.inward, -JUNCTION_PAD_OVERLAP_METERS));
+  }
+  return outline;
+}
+
+function isInsideJunctionRoadway(junction, x, z) {
+  const outline = junctionRoadOutline(junction);
+  let isInside = false;
+  for (let index = 0, previous = outline.length - 1; index < outline.length; previous = index++) {
+    const [fromX, fromZ] = outline[previous];
+    const [toX, toZ] = outline[index];
+    const crossesRow = (fromZ > z) !== (toZ > z);
+    if (crossesRow && x < fromX + ((z - fromZ) / (toZ - fromZ)) * (toX - fromX)) isInside = !isInside;
+  }
+  return isInside;
+}
+
+function junctionCornerCurbPath({ firstArm, nextArm, sectorAngle }) {
+  const firstMouth = armMouthCurb(firstArm, -1);
+  const nextMouth = armMouthCurb(nextArm, 1);
+  const sharpCorners = cornerSharpPoints(firstMouth, nextMouth, sectorAngle);
+  return filletPolyline([firstMouth.point, ...sharpCorners, nextMouth.point]);
+}
+
+function armMouthCurb(arm, side) {
+  const node = armEndNode(arm, 0);
+  const outwardSign = armOutwardSign(arm);
+  const lateral = side * outwardSign * node.info.roadHalfWidth;
+  return {
+    point: [node.x + node.rightX * lateral, node.z + node.rightZ * lateral],
+    inward: [-node.forwardX * outwardSign, -node.forwardZ * outwardSign],
+    distanceToCenter: armJunctionDistance(arm, node),
+    halfWidth: node.info.roadHalfWidth
+  };
+}
+
+function armJunctionDistance(arm, node) {
+  const junction = arm.end === "a" ? arm.edge.ja : arm.edge.jb;
+  return Math.hypot(node.x - junction.x, node.z - junction.z);
+}
+
+function cornerSharpPoints(firstMouth, nextMouth, sectorAngle) {
+  if (sectorAngle >= JUNCTION_DEAD_END_SECTOR_RADIANS) {
+    const capReach = (mouth) => mouth.distanceToCenter + mouth.halfWidth;
+    return [stepAlong(firstMouth.point, firstMouth.inward, capReach(firstMouth)), stepAlong(nextMouth.point, nextMouth.inward, capReach(nextMouth))];
+  }
+  const [firstX, firstZ] = firstMouth.point;
+  const [nextX, nextZ] = nextMouth.point;
+  const [firstDirectionX, firstDirectionZ] = firstMouth.inward;
+  const [nextDirectionX, nextDirectionZ] = nextMouth.inward;
+  const directionCross = firstDirectionX * nextDirectionZ - firstDirectionZ * nextDirectionX;
+  if (Math.abs(directionCross) < JUNCTION_PARALLEL_CURB_SINE) return [];
+  const gapX = nextX - firstX, gapZ = nextZ - firstZ;
+  const alongFirst = (gapX * nextDirectionZ - gapZ * nextDirectionX) / directionCross;
+  const alongNext = (gapX * firstDirectionZ - gapZ * firstDirectionX) / directionCross;
+  if (alongFirst <= 0 || alongNext <= 0) return [];
+  return [stepAlong(firstMouth.point, firstMouth.inward, alongFirst)];
+}
+
+function filletPolyline(points) {
+  const rounded = [points[0]];
+  for (let index = 1; index < points.length - 1; index++) {
+    const isPreviousEndpoint = index - 1 === 0;
+    const isNextEndpoint = index + 1 === points.length - 1;
+    rounded.push(...filletCorner(points[index - 1], points[index], points[index + 1], {
+      previousShare: isPreviousEndpoint ? 1 : 0.5,
+      nextShare: isNextEndpoint ? 1 : 0.5
+    }));
+  }
+  rounded.push(points[points.length - 1]);
+  return rounded.filter((point, index) => index === 0 || Math.hypot(point[0] - rounded[index - 1][0], point[1] - rounded[index - 1][1]) > JUNCTION_DUPLICATE_POINT_METERS);
+}
+
+function filletCorner(previous, corner, next, { previousShare, nextShare }) {
+  const toPreviousLength = Math.hypot(previous[0] - corner[0], previous[1] - corner[1]);
+  const toNextLength = Math.hypot(next[0] - corner[0], next[1] - corner[1]);
+  if (toPreviousLength < JUNCTION_DUPLICATE_POINT_METERS || toNextLength < JUNCTION_DUPLICATE_POINT_METERS) return [corner];
+  const toPrevious = [(previous[0] - corner[0]) / toPreviousLength, (previous[1] - corner[1]) / toPreviousLength];
+  const toNext = [(next[0] - corner[0]) / toNextLength, (next[1] - corner[1]) / toNextLength];
+  const openingAngle = Math.acos(clamp(toPrevious[0] * toNext[0] + toPrevious[1] * toNext[1], -1, 1));
+  if (openingAngle >= JUNCTION_STRAIGHT_CORNER_RADIANS) return [corner];
+  const halfOpeningTangent = Math.tan(openingAngle * 0.5);
+  const tangentDistance = Math.min(
+    JUNCTION_CORNER_FILLET_RADIUS_METERS / halfOpeningTangent,
+    toPreviousLength * previousShare,
+    toNextLength * nextShare
+  );
+  const filletRadius = tangentDistance * halfOpeningTangent;
+  const bisectorLength = Math.hypot(toPrevious[0] + toNext[0], toPrevious[1] + toNext[1]) || 1;
+  const bisector = [(toPrevious[0] + toNext[0]) / bisectorLength, (toPrevious[1] + toNext[1]) / bisectorLength];
+  const center = stepAlong(corner, bisector, filletRadius / Math.sin(openingAngle * 0.5));
+  const startPoint = stepAlong(corner, toPrevious, tangentDistance);
+  const endPoint = stepAlong(corner, toNext, tangentDistance);
+  const startAngle = Math.atan2(startPoint[1] - center[1], startPoint[0] - center[0]);
+  const sweep = normalizeSignedAngle(Math.atan2(endPoint[1] - center[1], endPoint[0] - center[0]) - startAngle);
+  const arc = [];
+  for (let step = 0; step <= JUNCTION_CORNER_FILLET_STEPS; step++) {
+    const angle = startAngle + sweep * (step / JUNCTION_CORNER_FILLET_STEPS);
+    arc.push([center[0] + Math.cos(angle) * filletRadius, center[1] + Math.sin(angle) * filletRadius]);
+  }
+  return arc;
+}
+
+function normalizeSignedAngle(angle) {
+  return Math.atan2(Math.sin(angle), Math.cos(angle));
+}
+
+function stepAlong(point, direction, distance) {
+  return [point[0] + direction[0] * distance, point[1] + direction[1] * distance];
 }

@@ -3,7 +3,8 @@
 
 const workerBuildState = {
   isLoaded: false,
-  geometryBuffer: null
+  geometryBuffer: null,
+  indexBuffer: null
 };
 
 self.onmessage = (event) => {
@@ -28,7 +29,8 @@ self.onmessage = (event) => {
 function loadWorldScripts({ worldSeed, scriptUrls }) {
   self.presetWorldSeed = worldSeed;
   importScripts(...scriptUrls);
-  workerBuildState.geometryBuffer = new Float32Array(VERTS_PER_SEGMENT * FLOATS_PER_VERT);
+  workerBuildState.geometryBuffer = new Float32Array(INDICES_PER_SEGMENT * FLOATS_PER_VERT);
+  workerBuildState.indexBuffer = new Uint16Array(evenIndexCount(INDICES_PER_SEGMENT));
   workerBuildState.isLoaded = true;
   self.postMessage({ type: "loaded" });
 }
@@ -48,9 +50,11 @@ function buildRequestedSlot(request) {
     self.postMessage({ type: "built", requestId: request.requestId, isMissing: true });
     return;
   }
-  const { vertexCount, trees, anchorUpdates } = built;
+  const { vertexCount: soupVertexCount, trees, anchorUpdates } = built;
+  const { vertexCount, indexCount } = weldTriangleSoup(workerBuildState.geometryBuffer, soupVertexCount, workerBuildState.indexBuffer, VERTS_PER_SEGMENT);
   const vertexData = workerBuildState.geometryBuffer.slice(0, vertexCount * FLOATS_PER_VERT);
-  self.postMessage({ type: "built", requestId: request.requestId, vertexData, vertexCount, trees, anchorUpdates }, [vertexData.buffer]);
+  const indexData = workerBuildState.indexBuffer.slice(0, evenIndexCount(indexCount));
+  self.postMessage({ type: "built", requestId: request.requestId, vertexData, vertexCount, indexData, indexCount, trees, anchorUpdates }, [vertexData.buffer, indexData.buffer]);
 }
 
 function buildEdgeSegment({ edgeId, segmentIndex }) {

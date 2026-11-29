@@ -6,6 +6,19 @@ const SOUND_FULL_SPEED_KMH = 240;
 const SOUND_MUTE_FADE_SECONDS = 0.08;
 const WIND_NOISE_BUFFER_SECONDS = 2;
 const PINK_NOISE_OUTPUT_GAIN = 0.04;
+const BUTTON_PRESS_VOICE = Object.freeze({
+  body: { startHz: 165, endHz: 105, peakGain: 0.5, decaySeconds: 0.045 },
+  overtone: { startHz: 340, endHz: 290, peakGain: 0.09, decaySeconds: 0.022 },
+  tick: { centerHz: 1400, bandwidthQ: 1.2, peakGain: 0.16, decaySeconds: 0.006 }
+});
+const BUTTON_RELEASE_VOICE = Object.freeze({
+  body: { startHz: 200, endHz: 150, peakGain: 0.2, decaySeconds: 0.025 },
+  overtone: { startHz: 520, endHz: 470, peakGain: 0.05, decaySeconds: 0.014 },
+  tick: { centerHz: 2600, bandwidthQ: 1.6, peakGain: 0.12, decaySeconds: 0.005 }
+});
+const BUTTON_VOICE_ATTACK_SECONDS = 0.0015;
+const BUTTON_TICK_NOISE_SECONDS = 0.03;
+const KEYBOARD_ACTIVATION_RELEASE_DELAY_SECONDS = 0.09;
 
 class SoundEngine {
   constructor() {
@@ -84,6 +97,75 @@ class SoundEngine {
     gain.connect(this.masterGain);
     oscillator.start(now);
     oscillator.stop(now + 0.2);
+  }
+
+  playButtonPress() {
+    this.playButtonVoice(BUTTON_PRESS_VOICE, 0);
+  }
+
+  playButtonRelease() {
+    this.playButtonVoice(BUTTON_RELEASE_VOICE, 0);
+  }
+
+  playButtonTap() {
+    this.playButtonVoice(BUTTON_PRESS_VOICE, 0);
+    this.playButtonVoice(BUTTON_RELEASE_VOICE, KEYBOARD_ACTIVATION_RELEASE_DELAY_SECONDS);
+  }
+
+  playButtonVoice(voice, delaySeconds) {
+    if (!this.enabled) return;
+    this.ensureGraph();
+    if (!this.audioContext) return;
+    if (this.audioContext.state === "suspended") this.audioContext.resume().catch(() => {});
+    const startTime = this.audioContext.currentTime + delaySeconds;
+    this.playPitchedThock(voice.body, startTime);
+    this.playPitchedThock(voice.overtone, startTime);
+    this.playNoiseTick(voice.tick, startTime);
+  }
+
+  playPitchedThock({ startHz, endHz, peakGain, decaySeconds }, startTime) {
+    const oscillator = this.audioContext.createOscillator();
+    const gain = this.audioContext.createGain();
+    oscillator.type = "sine";
+    oscillator.frequency.setValueAtTime(startHz, startTime);
+    oscillator.frequency.exponentialRampToValueAtTime(endHz, startTime + decaySeconds);
+    this.shapeClickEnvelope(gain, peakGain, startTime, decaySeconds);
+    oscillator.connect(gain);
+    gain.connect(this.masterGain);
+    oscillator.start(startTime);
+    oscillator.stop(startTime + decaySeconds + 0.02);
+  }
+
+  playNoiseTick({ centerHz, bandwidthQ, peakGain, decaySeconds }, startTime) {
+    const source = this.audioContext.createBufferSource();
+    source.buffer = this.buttonTickNoiseBuffer();
+    const filter = this.audioContext.createBiquadFilter();
+    filter.type = "bandpass";
+    filter.frequency.value = centerHz;
+    filter.Q.value = bandwidthQ;
+    const gain = this.audioContext.createGain();
+    this.shapeClickEnvelope(gain, peakGain, startTime, decaySeconds);
+    source.connect(filter);
+    filter.connect(gain);
+    gain.connect(this.masterGain);
+    source.start(startTime);
+    source.stop(startTime + decaySeconds + 0.01);
+  }
+
+  shapeClickEnvelope(gain, peakGain, startTime, decaySeconds) {
+    gain.gain.setValueAtTime(0.0001, startTime);
+    gain.gain.exponentialRampToValueAtTime(peakGain, startTime + BUTTON_VOICE_ATTACK_SECONDS);
+    gain.gain.exponentialRampToValueAtTime(0.0001, startTime + decaySeconds);
+  }
+
+  buttonTickNoiseBuffer() {
+    if (this.cachedButtonTickNoise) return this.cachedButtonTickNoise;
+    const sampleCount = Math.ceil(this.audioContext.sampleRate * BUTTON_TICK_NOISE_SECONDS);
+    const buffer = this.audioContext.createBuffer(1, sampleCount, this.audioContext.sampleRate);
+    const samples = buffer.getChannelData(0);
+    for (let index = 0; index < sampleCount; index++) samples[index] = Math.random() * 2 - 1;
+    this.cachedButtonTickNoise = buffer;
+    return buffer;
   }
 
   update(speedKmh, throttle, offRoad, dt = 0.016, pitch = 0, steerAngle = 0, nearWater = false) {

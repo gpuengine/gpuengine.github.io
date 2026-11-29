@@ -38,6 +38,10 @@ import{css as o}from"lit";export const boxSizingStyles=o`
     color: var(--accent-ink);
   }
 
+  .tool-button .icon {
+    flex: none;
+  }
+
   .tool-button--icon {
     width: 1.9rem;
     padding: 0;

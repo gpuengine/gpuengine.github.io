@@ -3,6 +3,8 @@ import { JsonDocumentClient } from "./json_document_client.js";
 import { boxSizingStyles, toolbarStyles } from "./shared_styles.js";
 import "./json_source_pane.js";
 import "./json_tree_view.js";
+import "./json_canvas_view.js";
+import { canvasIcon, expandAllIcon, collapseAllIcon } from "./toolbar_icons.js";
 import "./json_search_bar.js";
 
 const TEXTAREA_CHARACTER_LIMIT = 16_000_000;
@@ -43,7 +45,9 @@ export class JsonWorkbench extends LitElement {
     isSourceWrapped: { state: true },
     splitPercent: { state: true },
     notice: { state: true },
-    isDraggingFile: { state: true }
+    isDraggingFile: { state: true },
+    isCanvasOpen: { state: true },
+    documentShape: { state: true }
   };
 
   static styles = [boxSizingStyles, toolbarStyles, css`
@@ -91,9 +95,137 @@ export class JsonWorkbench extends LitElement {
       color: var(--muted);
     }
 
+    .canvas-dialog {
+      width: 100vw;
+      max-width: none;
+      height: 100dvh;
+      max-height: none;
+      margin: 0;
+      padding: 0;
+      border: 0;
+      background: var(--bg);
+      color: var(--text);
+    }
+
+    .canvas-dialog[open] {
+      display: flex;
+      flex-direction: column;
+    }
+
+    .canvas-dialog::backdrop {
+      background: rgb(0 0 0 / 0.6);
+    }
+
+    .canvas-header {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      flex-wrap: nowrap;
+      min-height: 3rem;
+      padding: 0.45rem 0.75rem;
+      border-bottom: 1px solid var(--line);
+      background: var(--surface);
+    }
+
+    .canvas-title {
+      margin: 0 0.5rem 0 0.2rem;
+      font-size: 1rem;
+      white-space: nowrap;
+    }
+
+    .canvas-file {
+      color: var(--muted);
+      font: 0.78rem var(--mono);
+      white-space: nowrap;
+    }
+
+    .canvas-legend {
+      flex: 0 1 auto;
+      min-width: 0;
+      overflow: hidden;
+      display: inline-flex;
+      align-items: center;
+      gap: 0.9rem;
+      margin-left: 0.5rem;
+      color: var(--muted);
+      font-size: 0.78rem;
+      white-space: nowrap;
+    }
+
+    .legend-array {
+      color: var(--accent);
+      font: 700 0.85rem var(--mono);
+    }
+
+    .legend-optional {
+      color: var(--accent);
+      font: 700 0.85rem var(--mono);
+    }
+
+    .header-spacer {
+      flex: 1;
+    }
+
+    .canvas-path-bar {
+      position: absolute;
+      left: 0.75rem;
+      bottom: 0.75rem;
+      display: flex;
+      align-items: center;
+      gap: 0.6rem;
+      width: fit-content;
+      max-width: calc(100% - 10.75rem);
+      padding: 0.35rem 0.4rem 0.35rem 0.75rem;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: var(--surface-raised);
+      box-shadow: 0 4px 14px rgb(0 0 0 / 0.18);
+    }
+
+    .canvas-path {
+      min-width: 0;
+      color: var(--text);
+      font: 0.8rem/1.4 var(--mono);
+      overflow-wrap: anywhere;
+      user-select: text;
+    }
+
+    .canvas-path-bar .tool-button {
+      flex: none;
+    }
+
+    .canvas-body {
+      position: relative;
+      flex: 1;
+      min-height: 0;
+      display: flex;
+    }
+
+    .canvas-body json-canvas-view {
+      flex: 1;
+    }
+
     .pane-header json-search-bar {
       flex: 1;
-      margin-left: 0.4rem;
+      margin-left: 0.2rem;
+    }
+
+    .button-group {
+      display: inline-flex;
+      flex: none;
+    }
+
+    .button-group .tool-button:first-child {
+      border-radius: 6px 0 0 6px;
+    }
+
+    .button-group .tool-button:last-child {
+      margin-left: -1px;
+      border-radius: 0 6px 6px 0;
+    }
+
+    .button-group .tool-button:hover:not(:disabled) {
+      position: relative;
     }
 
     .pane-body {
@@ -245,6 +377,8 @@ export class JsonWorkbench extends LitElement {
     this.splitPercent = readStoredSplitPercent();
     this.notice = "";
     this.isDraggingFile = false;
+    this.isCanvasOpen = false;
+    this.documentShape = null;
     this.rowProvider = (startRow, rowCount) => this.#client.request("rows", { startRow, rowCount });
     this.nodeTextProvider = async (nodeIndex, part) => (await this.#client.request("nodeText", { nodeIndex, part })).text;
     this.editHandler = (request) => this.#editNode(request);
@@ -292,8 +426,14 @@ export class JsonWorkbench extends LitElement {
         <section class="pane" aria-label="JSON tree">
           <div class="pane-header">
             <h2 class="pane-title">Tree</h2>
-            <button class="tool-button" ?disabled=${this.rowCount === 0} @click=${() => this.#changeLayout("expandAll")}>Expand all</button>
-            <button class="tool-button" ?disabled=${this.rowCount === 0} @click=${() => this.#changeLayout("collapseAll")}>Collapse all</button>
+            <button class="tool-button tool-button--primary" ?disabled=${this.rowCount === 0} title="See the whole structure on a full-screen canvas"
+              @click=${this.#openCanvas}>${canvasIcon}Canvas</button>
+            <span class="button-group" role="group" aria-label="Fold the tree">
+              <button class="tool-button tool-button--icon" ?disabled=${this.rowCount === 0} title="Expand all" aria-label="Expand all"
+                @click=${() => this.#changeLayout("expandAll")}>${expandAllIcon}</button>
+              <button class="tool-button tool-button--icon" ?disabled=${this.rowCount === 0} title="Collapse all" aria-label="Collapse all"
+                @click=${() => this.#changeLayout("collapseAll")}>${collapseAllIcon}</button>
+            </span>
             <json-search-bar class="tree-search" .resultLabel=${this.#describeSearchResult()} .hasResults=${this.search.nodeIndices.length > 0}
               .isDisabled=${!this.searchAvailability.isAvailable} .disabledReason=${this.searchAvailability.reason || ""}
               @search-change=${this.#handleSearchChange} @search-step=${this.#handleSearchStep}></json-search-bar>
@@ -301,19 +441,55 @@ export class JsonWorkbench extends LitElement {
           <div class="pane-body">
             ${this.documentState.status === DOCUMENT_STATUS.INVALID && this.documentState.hasPreviousDocument
               ? html`<div class="stale-banner">The input has an error. Showing the last valid JSON.</div>` : nothing}
-            <json-tree-view .rowCount=${this.rowCount} .layoutRevision=${this.layoutRevision}
-              .selectedNodeIndex=${this.selectedNode ? this.selectedNode.nodeIndex : -1}
-              .highlightQuery=${this.search.query} .isHighlightCaseSensitive=${this.search.isCaseSensitive}
-              .isEditable=${isValid} .placeholderText=${this.#describeEmptyTree()}
-              .rowProvider=${this.rowProvider} .nodeTextProvider=${this.nodeTextProvider} .editHandler=${this.editHandler}
-              @node-toggle=${this.#handleNodeToggle} @node-select=${this.#handleNodeSelect}
-              @node-copy=${this.#handleNodeCopy}></json-tree-view>
+            ${this.#renderTree()}
           </div>
         </section>
         ${this.isDraggingFile ? html`<div class="drop-overlay">Drop a JSON file to open it</div>` : nothing}
       </div>
       ${this.#renderStatusBar()}
+      ${this.#renderCanvasDialog()}
     `;
+  }
+
+  #renderCanvasDialog() {
+    return html`<dialog class="canvas-dialog" aria-label="JSON structure canvas" @close=${this.#handleCanvasClosed}>
+      ${this.isCanvasOpen ? html`
+        <header class="canvas-header">
+          <h2 class="canvas-title">Structure</h2>
+          <span class="canvas-file">${this.#fileName}</span>
+          <button class="tool-button" ?disabled=${!this.documentShape} title="Zoom out to show the whole structure (0)"
+            @click=${() => this.#canvasView().zoomToFit()}>Show all</button>
+          <span class="canvas-legend is-optional">
+            <span>Lines lead from a key to the box it holds</span>
+            <span><span class="legend-array">− +</span> fold or unfold a branch</span>
+            <span><span class="legend-array">[ ]</span> array, shown as one merged item</span>
+            <span><span class="legend-optional">?</span> key missing in some items</span>
+          </span>
+          <span class="header-spacer"></span>
+          ${this.notice ? html`<span class="notice">${this.notice}</span>` : nothing}
+          <button class="tool-button" title="Close (Esc)" @click=${this.#closeCanvas}>Close</button>
+        </header>
+        <div class="canvas-body">
+          <json-canvas-view .shape=${this.documentShape?.root ?? null}
+            .selectedNodeIndex=${this.selectedNode ? this.selectedNode.nodeIndex : -1}
+            .placeholderText=${this.documentShape ? "" : "Reading the structure…"} @node-select=${this.#handleNodeSelect}></json-canvas-view>
+          ${this.selectedNode ? html`<div class="canvas-path-bar">
+            <span class="canvas-path">${this.selectedNode.path}</span>
+            <button class="tool-button" @click=${this.#copySelectedPath}>Copy path</button>
+          </div>` : nothing}
+        </div>` : nothing}
+    </dialog>`;
+  }
+
+  #renderTree() {
+    const isValid = this.documentState.status === DOCUMENT_STATUS.VALID;
+    return html`<json-tree-view .rowCount=${this.rowCount} .layoutRevision=${this.layoutRevision}
+              .selectedNodeIndex=${this.selectedNode ? this.selectedNode.nodeIndex : -1}
+              .highlightQuery=${this.search.query} .isHighlightCaseSensitive=${this.search.isCaseSensitive}
+              .isEditable=${isValid} .placeholderText=${this.#describeEmptyTree()}
+              .rowProvider=${this.rowProvider} .nodeTextProvider=${this.nodeTextProvider} .editHandler=${this.editHandler}
+              @node-toggle=${this.#handleNodeToggle} @node-select=${this.#handleNodeSelect}
+              @node-copy=${this.#handleNodeCopy}></json-tree-view>`;
   }
 
   #renderStatusBar() {
@@ -376,6 +552,8 @@ export class JsonWorkbench extends LitElement {
     this.layoutRevision = summary.layoutRevision;
     if (summary.status === DOCUMENT_STATUS.INVALID) return;
     if (summary.status === DOCUMENT_STATUS.EMPTY || summary.nodeCount !== previousNodeCount) this.selectedNode = null;
+    if (summary.status === DOCUMENT_STATUS.EMPTY) this.documentShape = null;
+    else this.#refreshShapeIfShown();
     if (this.search.query) this.#runSearch({ shouldJumpToFirst: false });
   }
 
@@ -552,9 +730,34 @@ export class JsonWorkbench extends LitElement {
 
   #focusSearchOnShortcut(event) {
     const isFindShortcut = (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "f";
-    if (!isFindShortcut || !this.searchAvailability.isAvailable) return;
+    if (!isFindShortcut || !this.searchAvailability.isAvailable || this.isCanvasOpen) return;
     event.preventDefault();
     this.renderRoot.querySelector("json-search-bar").focusInput();
+  }
+
+  async #openCanvas() {
+    this.isCanvasOpen = true;
+    await this.updateComplete;
+    this.renderRoot.querySelector(".canvas-dialog").showModal();
+    this.#canvasView()?.focusCanvas();
+    this.#refreshShapeIfShown();
+  }
+
+  #closeCanvas() {
+    this.renderRoot.querySelector(".canvas-dialog").close();
+  }
+
+  #handleCanvasClosed() {
+    this.isCanvasOpen = false;
+  }
+
+  async #refreshShapeIfShown() {
+    const { status, documentVersion } = this.documentState;
+    if (!this.isCanvasOpen || status !== DOCUMENT_STATUS.VALID) return;
+    if (this.documentShape?.documentVersion === documentVersion) return;
+    const shape = await this.#client.request("shape");
+    if (shape.documentVersion !== this.documentState.documentVersion) return;
+    this.documentShape = shape;
   }
 
   #startSplitDrag(event) {
@@ -603,6 +806,10 @@ export class JsonWorkbench extends LitElement {
 
   #sourcePane() {
     return this.renderRoot.querySelector("json-source-pane");
+  }
+
+  #canvasView() {
+    return this.renderRoot.querySelector("json-canvas-view");
   }
 
   #treeView() {
