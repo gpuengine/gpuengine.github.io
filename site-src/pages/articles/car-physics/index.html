@@ -57,7 +57,7 @@
     </nav>
 
     <figure class="article-figure">
-      <img src="/site/media/articles/car-physics-cruise.jpg" alt="Chase camera view of the red car on a wide avenue between tall buildings, with the HUD showing 223 km/h and the cruise and Zen steer toggles switched on" width="1600" height="839" loading="lazy">
+      <img src="/site/media/articles/car-physics-cruise.jpg" alt="Chase camera view of the red car on Grand Boulevard at sunset, between tall buildings and under a footbridge, with the HUD showing 223 km/h and the cruise and Zen steer toggles switched on" width="1600" height="839" loading="lazy">
       <figcaption>Cruise and Zen steer switched on. Cruise simply holds the throttle, so on a long straight the car reaches its 62 m/s (223 km/h) top speed. The camera falls behind at that speed because it chases the car with smoothing.</figcaption>
     </figure>
 
@@ -208,8 +208,8 @@ car.offRoad = car.surface !== "road" &amp;&amp; car.surface !== "cross";</code><
     <p>What makes a collision <em>feel</em> right is what happens to speed. <code>handleObstacleContact</code> takes the dot product of the travel direction with the push normal. Above 0.75, roughly within 41 degrees of head-on, the car bounces back at 22% of its speed, or stops if it was under 2 m/s. Otherwise it scrapes along and keeps <code>1 − 0.9 × alignment</code> of its speed, so a glancing touch costs little.</p>
 
     <figure class="article-figure">
-      <img src="/site/media/articles/car-physics-collision.jpg" alt="The red car stopped on a lawn against a large stone pier, with a red border around the screen and the HUD reading 0 km/h and Collision! Reverse / Steer Clear" width="1600" height="839" loading="lazy">
-      <figcaption>Throttle held with no steering. The road bends left, the car carries straight on across the lawn and stops against a stone pier. The red frame and the "Collision!" label stay up for 0.38 seconds after each contact.</figcaption>
+      <img src="/site/media/articles/car-physics-collision.jpg" alt="The red car stopped on the kerb of a bend against a yellow bend-warning sign, with a red border around the screen and the HUD reading 0 km/h and Collision! Reverse / Steer Clear" width="1600" height="839" loading="lazy">
+      <figcaption>Throttle held with no steering. The road bends right, the car carries straight on over the kerb and stops against a bend-warning sign. The red frame and the "Collision!" label stay up for 0.38 seconds after each contact.</figcaption>
     </figure>
 
     <p>With traffic on, <code>pushCarOutOfVehicles</code> tests the car's next position against nearby vehicles. Running into the back of one throws you back at 2.5 to 8 m/s; a side hit cuts speed to 55%. Pedestrians are kinder: driving into one sets your speed to zero and cancels the move. Nobody is ever run over.</p>

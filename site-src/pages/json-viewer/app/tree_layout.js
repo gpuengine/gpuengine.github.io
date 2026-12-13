@@ -6,6 +6,7 @@ const COLLAPSE_ALL_EXPANDED_DEPTH = 1;
 const UNLIMITED_DEPTH = Number.POSITIVE_INFINITY;
 const KEY_PREVIEW_CHARACTERS = 300;
 const VALUE_PREVIEW_CHARACTERS = 600;
+const ROOT_NODE_INDEX = 0;
 
 export const EXPANSION_MODE = Object.freeze({ AUTOMATIC: "automatic", ALL_EXPANDED: "all-expanded", ALL_COLLAPSED: "all-collapsed" });
 
@@ -15,6 +16,7 @@ export function createTreeLayout(document, previousLayout) {
     expandedOverrides: previousLayout ? previousLayout.expandedOverrides : new Map(),
     collapsed: new Uint8Array(document.nodes.count),
     rows: new Int32Array(document.nodes.count * 2),
+    rowOfNode: new Int32Array(document.nodes.count),
     rowCount: 0
   };
   applyCollapseState(document, layout);
@@ -41,7 +43,20 @@ export function revealNode(document, layout, nodeIndex) {
     if (layout.collapsed[ancestor] === 1) setNodeExpanded(document, layout, ancestor, true);
   }
   rebuildVisibleRows(document, layout);
-  return layout.rows.subarray(0, layout.rowCount).indexOf(nodeIndex);
+  return findRowOfNode(layout, nodeIndex);
+}
+
+export function describeStickyRows(document, layout, firstVisibleRow, maxStickyRows) {
+  const stickyNodes = [];
+  for (let level = 0; level < maxStickyRows; level++) {
+    const probeRow = firstVisibleRow + level;
+    if (probeRow < 0 || probeRow >= layout.rowCount) break;
+    const enclosingNodes = listEnclosingContainers(document, layout, probeRow);
+    if (enclosingNodes.length <= level || !startsWith(enclosingNodes, stickyNodes)) break;
+    stickyNodes.push(enclosingNodes[level]);
+  }
+  while (stickyNodes.length > 0 && !enclosesFirstRowBelowHeader(document, layout, firstVisibleRow, stickyNodes)) stickyNodes.pop();
+  return stickyNodes.map((nodeIndex) => describeRow(document, layout, layout.rowOfNode[nodeIndex]));
 }
 
 export function describeRows(document, layout, startRow, rowCount) {
@@ -77,6 +92,33 @@ function describeRow(document, layout, rowIndex) {
   row.valueText = text.slice(valueStart, valueStart + Math.min(valueLength, VALUE_PREVIEW_CHARACTERS));
   row.isValueTruncated = valueLength > VALUE_PREVIEW_CHARACTERS;
   return row;
+}
+
+function findRowOfNode(layout, nodeIndex) {
+  const rowIndex = layout.rowOfNode[nodeIndex];
+  return rowIndex < layout.rowCount && layout.rows[rowIndex] === nodeIndex ? rowIndex : -1;
+}
+
+function listEnclosingContainers(document, layout, rowIndex) {
+  const { parents } = document.nodes;
+  const rowEntry = layout.rows[rowIndex];
+  const isClosing = rowEntry < 0;
+  const nodeIndex = isClosing ? -rowEntry - 1 : rowEntry;
+  const enclosingNodes = [];
+  for (let ancestor = isClosing ? nodeIndex : parents[nodeIndex]; ancestor > ROOT_NODE_INDEX; ancestor = parents[ancestor]) {
+    enclosingNodes.push(ancestor);
+  }
+  return enclosingNodes.reverse();
+}
+
+function enclosesFirstRowBelowHeader(document, layout, firstVisibleRow, stickyNodes) {
+  const firstRowBelowHeader = firstVisibleRow + stickyNodes.length;
+  if (firstRowBelowHeader >= layout.rowCount) return false;
+  return startsWith(listEnclosingContainers(document, layout, firstRowBelowHeader), stickyNodes);
+}
+
+function startsWith(sequence, prefix) {
+  return prefix.every((value, position) => sequence[position] === value);
 }
 
 function setNodeExpanded(document, layout, nodeIndex, isExpanded) {
@@ -115,7 +157,7 @@ function defaultExpandedDepth(expansionMode, nodeCount) {
 
 function rebuildVisibleRows(document, layout) {
   const { types, childCounts, subtreeEnds, count } = document.nodes;
-  const { rows, collapsed } = layout;
+  const { rows, rowOfNode, collapsed } = layout;
   const openContainers = [];
   let rowCount = 0;
   let nodeIndex = 0;
@@ -123,6 +165,7 @@ function rebuildVisibleRows(document, layout) {
     while (openContainers.length > 0 && subtreeEnds[openContainers[openContainers.length - 1]] <= nodeIndex) {
       rows[rowCount++] = -openContainers.pop() - 1;
     }
+    rowOfNode[nodeIndex] = rowCount;
     rows[rowCount++] = nodeIndex;
     const isOpenContainer = isContainerType(types[nodeIndex]) && childCounts[nodeIndex] > 0 && collapsed[nodeIndex] === 0;
     if (isOpenContainer) {

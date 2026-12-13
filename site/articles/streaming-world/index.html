@@ -86,8 +86,8 @@
     </nav>
 
     <figure class="article-figure">
-      <img src="/site/media/articles/streaming-world-island.jpg" alt="Top-down view from high above the car: a long strip of city with towers, parks and fields, branching at junctions, surrounded by lake water" width="1600" height="900" loading="lazy">
-      <figcaption>Everything that exists at one moment, seen from 470 metres up. All 180 slots were full when this was taken. Beyond the streamed roads there is only lake, which is itself cut off by the camera's 520 metre far plane.</figcaption>
+      <img src="/site/media/articles/streaming-world-island.jpg" alt="View from high above the car: a strip of green land with a winding road leading into a downtown of white towers, lake water on both sides, and the farthest towers standing against an empty background" width="1600" height="900" loading="lazy">
+      <figcaption>Everything that exists at one moment, seen from 470 metres up. All 180 slots were full when this was taken. Beyond the streamed roads there is only lake. Towards the top of the frame the camera's 520 metre far plane cuts off the ground and the lake, which is why the farthest towers seem to float.</figcaption>
     </figure>
 
     <h2 id="budget">A fixed budget: 180 slots</h2>
@@ -303,7 +303,7 @@ function applyWorkerBuild(renderer, request, result) {
 
     <h2 id="fallback">When there are no workers</h2>
     <p>The service is defensive. If <code>Worker</code> is undefined, if creating one throws, if a worker fires <code>onerror</code>, or if no worker has reported "loaded" within ten seconds, <code>disableWorldBuildService</code> terminates them all and hands every in-flight request back to the main thread. From then on <code>processPendingBuilds</code> builds on the main thread, five items per frame, into its own scratch buffer. The game still runs; it just has a heavier main thread.</p>
-    <p>Start-up uses the same machinery. <code>app_shell.js</code> does not render until <code>isInitialWorldBuilt()</code> is true: slots exist, nothing is pending and nothing is in flight. About eleven seconds after loading seed 412 for these screenshots, the graph had seven edges and eight junctions, and all 180 slots were in use.</p>
+    <p>Start-up uses the same machinery. <code>app_shell.js</code> does not render until <code>isInitialWorldBuilt()</code> is true: slots exist, nothing is pending and nothing is in flight. About two seconds after loading seed 777 for these screenshots, the start-up world was ready: the graph had five edges and six junctions, and all 180 slots were in use.</p>
 
     <h2 id="drawing">Drawing the slots</h2>
     <p>Slots are drawn with one <code>draw</code> call each, straight out of the shared buffer using <code>firstVertex</code>:</p>

@@ -4,8 +4,11 @@ import { boxSizingStyles, toolbarStyles } from "./shared_styles.js";
 import "./json_source_pane.js";
 import "./json_tree_view.js";
 import "./json_canvas_view.js";
-import { canvasIcon, expandAllIcon, collapseAllIcon } from "./toolbar_icons.js";
+import {
+  canvasIcon, expandAllIcon, collapseAllIcon, openFileIcon, wrapLinesIcon, copyIcon, downloadIcon, clearIcon
+} from "./toolbar_icons.js";
 import "./json_search_bar.js";
+import { createSampleText, SAMPLE_KIND } from "./sample_documents.js";
 
 const TEXTAREA_CHARACTER_LIMIT = 16_000_000;
 const SMALL_TEXT_CHARACTERS = 200_000;
@@ -17,20 +20,6 @@ const NOTICE_MILLISECONDS = 1800;
 const PRETTY_INDENT = "  ";
 const MINIFIED_INDENT = "";
 const DOCUMENT_STATUS = Object.freeze({ VALID: "valid", INVALID: "invalid", EMPTY: "empty" });
-const SAMPLE_DOCUMENT = {
-  store: "Northwind Books",
-  isOpen: true,
-  rating: 4.7,
-  manager: null,
-  address: { street: "12 Harbour Road", city: "Lisbon", postcode: "1100-148", coordinates: [38.7071, -9.1355] },
-  tags: ["fiction", "travel", "children", "café"],
-  books: [
-    { id: 1, title: "The Long Coast", author: "Inês Duarte", price: 18.5, inStock: true, formats: ["hardback", "ebook"] },
-    { id: 2, title: "Maps of Small Islands", author: "Tom Reyes", price: 24, inStock: false, formats: ["paperback"] },
-    { id: 3, title: "Night Trains", author: "Ada Okafor", price: 12.99, inStock: true, formats: [] }
-  ],
-  openingHours: { monday: "09:00-19:00", saturday: "10:00-14:00", sunday: null }
-};
 const NUMBER_FORMAT = new Intl.NumberFormat();
 
 export class JsonWorkbench extends LitElement {
@@ -69,6 +58,7 @@ export class JsonWorkbench extends LitElement {
     }
 
     .pane {
+      container-type: inline-size;
       display: flex;
       flex-direction: column;
       min-width: 0;
@@ -260,6 +250,56 @@ export class JsonWorkbench extends LitElement {
       font-size: 0.8rem;
     }
 
+    .match-context {
+      display: flex;
+      align-items: center;
+      gap: 0.3rem;
+      min-height: 1.9rem;
+      padding: 0.2rem 0.6rem;
+      border-bottom: 1px solid var(--line);
+      background: var(--surface-raised);
+      font: 0.78rem var(--mono);
+      white-space: nowrap;
+      overflow-x: auto;
+      scrollbar-width: none;
+    }
+
+    .match-context-title {
+      flex: none;
+      color: var(--muted);
+      font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    }
+
+    .trail-item {
+      flex: none;
+      display: inline-flex;
+      gap: 0.4rem;
+      padding: 0.1rem 0.4rem;
+      border: 1px solid var(--line);
+      border-radius: 4px;
+      background: var(--surface);
+      color: var(--text);
+      font: inherit;
+      cursor: pointer;
+    }
+
+    .trail-item:hover {
+      border-color: var(--accent);
+    }
+
+    .trail-label {
+      color: var(--accent);
+    }
+
+    .trail-label.is-preview {
+      color: var(--muted);
+    }
+
+    .trail-separator {
+      flex: none;
+      color: var(--muted);
+    }
+
     .status-bar {
       display: flex;
       align-items: center;
@@ -318,6 +358,24 @@ export class JsonWorkbench extends LitElement {
       color: var(--text);
       font-size: 1.1rem;
       pointer-events: none;
+    }
+
+    .pane-header .tool-button {
+      flex: none;
+    }
+
+    @container (max-width: 500px) {
+      .pane-title { display: none; }
+    }
+
+    @container (max-width: 450px) {
+      .is-optional-when-narrow { display: none; }
+    }
+
+    .sample-select {
+      width: 5.2rem;
+      appearance: none;
+      text-overflow: ellipsis;
     }
 
     .file-input {
@@ -380,6 +438,7 @@ export class JsonWorkbench extends LitElement {
     this.isCanvasOpen = false;
     this.documentShape = null;
     this.rowProvider = (startRow, rowCount) => this.#client.request("rows", { startRow, rowCount });
+    this.stickyRowProvider = (firstVisibleRow, maxStickyRows) => this.#client.request("stickyRows", { firstVisibleRow, maxStickyRows });
     this.nodeTextProvider = async (nodeIndex, part) => (await this.#client.request("nodeText", { nodeIndex, part })).text;
     this.editHandler = (request) => this.#editNode(request);
   }
@@ -403,15 +462,24 @@ export class JsonWorkbench extends LitElement {
         <section class="pane" aria-label="JSON input">
           <div class="pane-header">
             <h2 class="pane-title">Input</h2>
-            <button class="tool-button" @click=${this.#openFilePicker}>Open file</button>
+            <button class="tool-button tool-button--icon" title="Open file" aria-label="Open file" @click=${this.#openFilePicker}>${openFileIcon}</button>
             <button class="tool-button" ?disabled=${!isValid} @click=${() => this.#reformatSource(PRETTY_INDENT)}>Format</button>
             <button class="tool-button" ?disabled=${!isValid} @click=${() => this.#reformatSource(MINIFIED_INDENT)}>Minify</button>
-            <button class="tool-button" aria-pressed=${String(this.isSourceWrapped)} title="Wrap long lines"
-              @click=${() => { this.isSourceWrapped = !this.isSourceWrapped; }}>Wrap</button>
-            <button class="tool-button is-optional" ?disabled=${!this.#sourceText} @click=${this.#copySource}>Copy</button>
-            <button class="tool-button is-optional" ?disabled=${!this.#sourceText} @click=${this.#downloadSource}>Download</button>
-            <button class="tool-button is-optional" @click=${this.#loadSample}>Sample</button>
-            <button class="tool-button" ?disabled=${!this.#sourceText} @click=${() => this.#replaceSource("", "data.json")}>Clear</button>
+            <button class="tool-button tool-button--icon" aria-pressed=${String(this.isSourceWrapped)} title="Wrap long lines" aria-label="Wrap long lines"
+              @click=${() => { this.isSourceWrapped = !this.isSourceWrapped; }}>${wrapLinesIcon}</button>
+            <span class="button-group is-optional is-optional-when-narrow" role="group" aria-label="Copy or download the input">
+              <button class="tool-button tool-button--icon" title="Copy input" aria-label="Copy input"
+                ?disabled=${!this.#sourceText} @click=${this.#copySource}>${copyIcon}</button>
+              <button class="tool-button tool-button--icon" title="Download as a file" aria-label="Download as a file"
+                ?disabled=${!this.#sourceText} @click=${this.#downloadSource}>${downloadIcon}</button>
+            </span>
+            <select class="tool-button sample-select is-optional" aria-label="Load a sample" title="Load a sample" @change=${this.#handleSampleChosen}>
+              <option value="" selected disabled hidden>Sample</option>
+              <option value=${SAMPLE_KIND.SMALL}>Small: one bookshop</option>
+              <option value=${SAMPLE_KIND.LARGE}>Large: 1,000 orders, about 5 MB</option>
+            </select>
+            <button class="tool-button tool-button--icon" title="Clear the input" aria-label="Clear the input"
+              ?disabled=${!this.#sourceText} @click=${() => this.#replaceSource("", "data.json")}>${clearIcon}</button>
             <input class="file-input" type="file" accept=".json,application/json,text/plain" @change=${this.#handleFileChosen}>
           </div>
           <div class="pane-body">
@@ -441,6 +509,7 @@ export class JsonWorkbench extends LitElement {
           <div class="pane-body">
             ${this.documentState.status === DOCUMENT_STATUS.INVALID && this.documentState.hasPreviousDocument
               ? html`<div class="stale-banner">The input has an error. Showing the last valid JSON.</div>` : nothing}
+            ${this.#renderMatchContext()}
             ${this.#renderTree()}
           </div>
         </section>
@@ -487,9 +556,20 @@ export class JsonWorkbench extends LitElement {
               .selectedNodeIndex=${this.selectedNode ? this.selectedNode.nodeIndex : -1}
               .highlightQuery=${this.search.query} .isHighlightCaseSensitive=${this.search.isCaseSensitive}
               .isEditable=${isValid} .placeholderText=${this.#describeEmptyTree()}
-              .rowProvider=${this.rowProvider} .nodeTextProvider=${this.nodeTextProvider} .editHandler=${this.editHandler}
+              .rowProvider=${this.rowProvider} .stickyRowProvider=${this.stickyRowProvider} .nodeTextProvider=${this.nodeTextProvider} .editHandler=${this.editHandler}
               @node-toggle=${this.#handleNodeToggle} @node-select=${this.#handleNodeSelect}
-              @node-copy=${this.#handleNodeCopy}></json-tree-view>`;
+              @node-copy=${this.#handleNodeCopy} @item-label-change=${this.#handleItemLabelChange}></json-tree-view>`;
+  }
+
+  #renderMatchContext() {
+    const { activeMatch, matchTrail } = this.search;
+    if (activeMatch < 0 || matchTrail.length === 0) return nothing;
+    return html`<nav class="match-context" aria-label="Array items that hold this match">
+      <span class="match-context-title">Match ${NUMBER_FORMAT.format(activeMatch + 1)} is in</span>
+      ${matchTrail.map((item, position) => html`${position > 0 ? html`<span class="trail-separator">›</span>` : nothing}<button
+        class="trail-item" title="Go to this item" @click=${() => this.#goToNode(item.nodeIndex)}><span class="trail-position">${item.positionText}</span>${
+          item.label ? html`<span class="trail-label is-${item.label.source}">${describeLabelFields(item.label)}</span>` : nothing}</button>`)}
+    </nav>`;
   }
 
   #renderStatusBar() {
@@ -580,8 +660,15 @@ export class JsonWorkbench extends LitElement {
     this.#replaceSource(text, this.#fileName);
   }
 
-  #loadSample() {
-    this.#replaceSource(JSON.stringify(SAMPLE_DOCUMENT, null, 2), "sample.json");
+  #handleSampleChosen(event) {
+    const sampleKind = event.target.value;
+    event.target.value = "";
+    this.#loadSample(sampleKind);
+  }
+
+  #loadSample(sampleKind) {
+    const fileName = sampleKind === SAMPLE_KIND.LARGE ? "sample-orders.json" : "sample.json";
+    this.#replaceSource(createSampleText(sampleKind), fileName);
   }
 
   #openFilePicker() {
@@ -645,6 +732,23 @@ export class JsonWorkbench extends LitElement {
   async #handleNodeSelect(event) {
     const info = await this.#client.request("describeNode", { nodeIndex: event.detail.nodeIndex });
     this.selectedNode = info;
+  }
+
+  async #handleItemLabelChange(event) {
+    this.#applyLayoutSummary(await this.#client.request("chooseItemLabel", event.detail));
+    if (this.selectedNode) this.selectedNode = await this.#client.request("describeNode", { nodeIndex: this.selectedNode.nodeIndex });
+    const { activeMatch, nodeIndices } = this.search;
+    if (activeMatch < 0) return;
+    const { itemTrail } = await this.#client.request("describeNode", { nodeIndex: nodeIndices[activeMatch] });
+    this.search = { ...this.search, matchTrail: itemTrail };
+  }
+
+  async #goToNode(nodeIndex) {
+    const revealed = await this.#client.request("reveal", { nodeIndex });
+    this.#applyLayoutSummary(revealed);
+    this.selectedNode = await this.#client.request("describeNode", { nodeIndex });
+    await this.updateComplete;
+    this.#treeView().scrollToRow(revealed.rowIndex, "center");
   }
 
   async #copySelectedPath() {
@@ -719,13 +823,9 @@ export class JsonWorkbench extends LitElement {
   }
 
   async #goToMatch(matchIndex) {
-    const nodeIndex = this.search.nodeIndices[matchIndex];
     this.search = { ...this.search, activeMatch: matchIndex };
-    const revealed = await this.#client.request("reveal", { nodeIndex });
-    this.#applyLayoutSummary(revealed);
-    this.selectedNode = await this.#client.request("describeNode", { nodeIndex });
-    await this.updateComplete;
-    this.#treeView().scrollToRow(revealed.rowIndex, "center");
+    await this.#goToNode(this.search.nodeIndices[matchIndex]);
+    this.search = { ...this.search, matchTrail: this.selectedNode.itemTrail };
   }
 
   #focusSearchOnShortcut(event) {
@@ -824,11 +924,16 @@ function createEmptySearch() {
     scope: "all",
     nodeIndices: new Int32Array(0),
     activeMatch: -1,
+    matchTrail: [],
     isTruncated: false,
     isSearching: false,
     errorMessage: "",
     milliseconds: null
   };
+}
+
+function describeLabelFields(label) {
+  return label.fields.map((field) => `${field.keyText}: ${field.valueText}${field.isValueTruncated ? "…" : ""}`).join(", ");
 }
 
 function parseDelayFor(textLength) {

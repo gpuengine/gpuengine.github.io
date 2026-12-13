@@ -57,8 +57,8 @@
     </nav>
 
     <figure class="article-figure">
-      <img src="/site/media/articles/procedural-city-aerial.jpg" alt="Aerial view of City Drive: a cluster of tall towers, a circular junction with four roads, lawns with houses, a park, a wheat field and lake water on both sides" width="1600" height="900" loading="lazy">
-      <figcaption>An aerial camera over seed 412, a few seconds after start. Everything here was generated in the browser, and the lake is simply where the generated land stops.</figcaption>
+      <img src="/site/media/articles/procedural-city-aerial.jpg" alt="Aerial view of City Drive: a dense cluster of towers on both sides of a straight avenue crossed by a footbridge, a winding road through open grass on the right, and lake water at the edges" width="1600" height="900" loading="lazy">
+      <figcaption>An aerial camera over seed 777, a few seconds after start, with the red car on the avenue at the bottom. Everything here was generated in the browser, and the lake is simply where the generated land stops.</figcaption>
     </figure>
 
     <h2 id="seeds">Two kinds of randomness</h2>
@@ -301,8 +301,8 @@ const rightIsField = isOrdinaryBlock &amp;&amp; !rightIsValley &amp;&amp; !right
     <p>Styles are built from a kit in <code>architecture_kit.js</code>. Its key helper, <code>lotPoint</code>, turns "distance from the road, distance along it, height" into world space, mirrored per side. Builders like <code>pushBrutalistTower</code> are then lists of boxes, columns and window grids; a brutalist tower gets 12 to 24 storeys of 3.6 metres over a 4.6 metre lobby, the count taken from the lot's seed.</p>
 
     <figure class="article-figure">
-      <img src="/site/media/articles/procedural-city-street.jpg" alt="Street-level view behind a red car: stone towers on both sides, a colonnade on the right, street lamps, and a bridge crossing the road ahead" width="1600" height="900" loading="lazy">
-      <figcaption>Street level on the same seed. The colonnade on the right, the stepped plaza on the left and the bridge over the road all come from seeded rolls, not from a stored map.</figcaption>
+      <img src="/site/media/articles/procedural-city-street.jpg" alt="Street-level view behind the red car approaching a crossroad: towers on the left, a footbridge over the road ahead, a small arcaded corner building and young trees on a lawn to the right" width="1600" height="900" loading="lazy">
+      <figcaption>Street level on the same seed. The footbridge over the road, the arcaded corner building and the lawn with its trees all come from seeded rolls, not from a stored map.</figcaption>
     </figure>
 
     <p><code>pushBox</code> also registers a collision volume while an obstacle list is active, so geometry and collision data come from the same pass. Bridges work like lots: each ordinary block has a 60% chance of one at segment 7 to 11, in one of seven weighted styles.</p>
@@ -311,8 +311,8 @@ const rightIsField = isOrdinaryBlock &amp;&amp; !rightIsValley &amp;&amp; !right
     <p>Junctions are built separately by <code>junction_geometry.js</code>. The road surface is a 32-sided disc wide enough for the widest arriving road, and each arm gets zebra stripes, a stop line and a signal. Between neighbouring arms is a <em>corner</em>, the wedge of land in that sector.</p>
 
     <figure class="article-figure">
-      <img src="/site/media/articles/procedural-city-junction.jpg" alt="Top-down view of a four-way junction: a circular road pad, four roads at uneven angles, corner buildings rotated toward the junction, lawns, a park with trees, a wheat field and a dry field" width="1600" height="900" loading="lazy">
-      <figcaption>The starting junction from above. The circular pad, uneven arm angles and corner buildings turned along each corner's bisector are all visible, along with parks and fields further along the roads.</figcaption>
+      <img src="/site/media/articles/procedural-city-junction.jpg" alt="Top-down view of a three-way junction: a road pad where three roads meet, towers on paved corner plazas, a pool of water, a park lawn with trees on the far corner and the right-hand road bending away into open grass" width="1600" height="900" loading="lazy">
+      <figcaption>The first junction ahead of the start, from above. The pad where the three roads meet, the towers on the corner plazas and the park on the far corner are all visible, with the right-hand road bending away into open land.</figcaption>
     </figure>
 
     <p>Each corner's ground is a triangle fan. Buildings are tried at a fixed list of candidate spots (a fraction across the sector and a distance from the pad) and skipped if too close to either arm, another road or a building already placed. About 22% of corners become pocket parks instead. A <code>makeRng</code> stream seeded from the junction id keeps a junction identical every time it is rebuilt.</p>

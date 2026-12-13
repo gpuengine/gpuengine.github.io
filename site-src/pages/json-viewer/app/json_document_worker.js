@@ -2,7 +2,8 @@ import {
   parseJsonIndex, JsonSyntaxError, locateOffset, formatNodeRange, nodePathSegments, formatPathForDisplay,
   readRawValue, readRawKey, decodeRawStringContent, isContainerType, NODE_TYPE
 } from "./json_index.js";
-import { createTreeLayout, toggleNode, setExpansionMode, revealNode, describeRows, EXPANSION_MODE } from "./tree_layout.js";
+import { createTreeLayout, toggleNode, setExpansionMode, revealNode, describeRows, describeStickyRows, EXPANSION_MODE } from "./tree_layout.js";
+import { createItemLabelState, describeItemLabel, describeLabelAction, chooseLabelKey, describeItemTrail } from "./item_labels.js";
 import { mapOffsetsToNodes } from "./text_search.js";
 import { createGpuTextSearch } from "./gpu_text_search.js";
 import { buildDocumentShape } from "./json_shape.js";
@@ -17,12 +18,21 @@ const session = {
   documentVersion: 0,
   layoutRevision: 0,
   gpuSearchPromise: null,
-  cachedShape: null
+  cachedShape: null,
+  itemLabels: createItemLabelState()
 };
 
 const COMMANDS = {
   load: ({ text }) => loadText(text),
-  rows: ({ startRow, rowCount }) => ({ layoutRevision: session.layoutRevision, rows: describeRows(requireDocument(), session.layout, startRow, rowCount) }),
+  rows: ({ startRow, rowCount }) => ({
+    layoutRevision: session.layoutRevision,
+    rows: decorateRows(describeRows(requireDocument(), session.layout, startRow, rowCount))
+  }),
+  stickyRows: ({ firstVisibleRow, maxStickyRows }) => ({
+    layoutRevision: session.layoutRevision,
+    rows: decorateRows(describeStickyRows(requireDocument(), session.layout, firstVisibleRow, maxStickyRows))
+  }),
+  chooseItemLabel: ({ nodeIndex, action }) => changeLayout(() => chooseLabelKey(requireDocument(), session.itemLabels, nodeIndex, action)),
   toggle: ({ nodeIndex }) => changeLayout(() => toggleNode(requireDocument(), session.layout, nodeIndex)),
   expandAll: () => changeLayout(() => setExpansionMode(requireDocument(), session.layout, EXPANSION_MODE.ALL_EXPANDED)),
   collapseAll: () => changeLayout(() => setExpansionMode(requireDocument(), session.layout, EXPANSION_MODE.ALL_COLLAPSED)),
@@ -107,9 +117,20 @@ function describeNode(nodeIndex) {
   return {
     nodeIndex,
     path: formatPathForDisplay(nodePathSegments(document, nodeIndex)),
+    itemTrail: describeItemTrail(document, session.itemLabels, nodeIndex),
     type,
     childCount: isContainerType(type) ? document.nodes.childCounts[nodeIndex] : 0
   };
+}
+
+function decorateRows(rows) {
+  const document = requireDocument();
+  for (const row of rows) {
+    if (row.isClosing) continue;
+    row.itemLabel = describeItemLabel(document, session.itemLabels, row.nodeIndex);
+    row.labelAction = describeLabelAction(document, session.itemLabels, row.nodeIndex);
+  }
+  return rows;
 }
 
 function editNode(nodeIndex, part, replacementText) {

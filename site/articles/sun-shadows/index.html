@@ -86,8 +86,8 @@
     </nav>
 
     <figure class="article-figure">
-      <img src="/site/media/articles/sun-shadows-morning.jpg" alt="Aerial view of a City Drive suburb in the morning biome, with long shadows from houses, trees and a gate arch falling across lawns and the road" width="1600" height="900" loading="lazy">
-      <figcaption>The "Crisp Morning" biome from above. The sun is about 15° high, so houses, trees and the gate arch throw long shadows across the lawns.</figcaption>
+      <img src="/site/media/articles/sun-shadows-morning.jpg" alt="Aerial view of a City Drive suburb in the morning biome, with long shadows from houses and trees falling across lawns and the road, and a footbridge over the road ahead" width="1600" height="900" loading="lazy">
+      <figcaption>The "Crisp Morning" biome from above. The sun is about 15° high, so houses and trees throw long shadows across the lawns and the road.</figcaption>
     </figure>
 
     <h2 id="one-map">One shadow map for an endless city</h2>
@@ -273,8 +273,8 @@ fn fs_tree_shadow(in : TreeShadowVertexOut) {
     <p>Visibility only scales the direct sun term; ambient light and the contact shading in <code>post_processing.js</code> are separate, so shadows are dark but never black. Water uses it to switch off sun glints, and foliage uses <code>mix(0.22, 1.0, visibility)</code> so shadowed leaves never go flat.</p>
 
     <figure class="article-figure">
-      <img src="/site/media/articles/sun-shadows-street.jpg" alt="Chase camera view down a city street at noon: a building's shadow covers the left of the road while the pavement on the right is in sunlight" width="1600" height="900" loading="lazy">
-      <figcaption>Street level in the "Sunny Noon" biome. The building shadow's edge across the right-hand pavement is softened by the four-tap filter. The dark rectangle under the car is a separate painted contact shadow, not the shadow map.</figcaption>
+      <img src="/site/media/articles/sun-shadows-street.jpg" alt="Chase camera view down a city street at noon, past a colonnaded civic building on the left, with a building's shadow edge crossing the lawn and pavement on the right" width="1600" height="900" loading="lazy">
+      <figcaption>Street level in the "Sunny Noon" biome. The building shadow's edge across the right-hand lawn and pavement is softened by the four-tap filter. The dark patch under the car is a separate painted contact shadow, not the shadow map.</figcaption>
     </figure>
 
     <h2 id="bias">Acne, and the three biases</h2>

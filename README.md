@@ -142,13 +142,67 @@ Private by design: every tool runs locally in the tab and nothing is uploaded.
 
 | Tool | Use it to |
 |---|---|
-| [JSON Viewer & Editor](https://gpuengine.github.io/site/json-viewer/) | Validate JSON with exact line and column errors, format and minify without losing number precision, collapse, expand and edit nodes, search keys and values on the GPU, copy any key, value or path |
+| [JSON Viewer & Editor](https://gpuengine.github.io/site/json-viewer/) | Validate, format and minify JSON, explore it as a foldable tree or a full-screen structure canvas, search keys and values on the GPU while always seeing which array item a match is in, edit in place and copy any key, value or path |
 | [Visual CSS Editor](https://gpuengine.github.io/site/css-editor/) | Generate box-shadow, text-shadow, linear, radial and conic gradients, clip-path, border-radius, filters, transforms, cubic-bezier easing and colours, or paste existing CSS to edit it |
 | [WebGPU vs WebGL Benchmark](https://gpuengine.github.io/site/webgpu-benchmark/) | Measure draw-call performance of WebGL2 and WebGPU on your own GPU |
 
+### 🔍 JSON Viewer & Editor
+
+**[▶ Open the JSON Viewer & Editor](https://gpuengine.github.io/site/json-viewer/)**: paste JSON, open a `.json` file or drop one on the page. Everything runs in the tab; nothing is uploaded.
+
 <p align="center">
-  <a href="https://gpuengine.github.io/site/json-viewer/"><img src="site-src/static/media/json-viewer-screenshot.jpg" width="88%" alt="JSON Viewer and Editor: raw JSON on the left and a collapsible tree with search matches on the right" /></a>
+  <a href="https://gpuengine.github.io/site/json-viewer/"><img src="site-src/static/media/json-viewer-screenshot.jpg" width="88%" alt="JSON Viewer and Editor: a small bookshop JSON on the left; on the right a search for title, a strip naming the book that holds the current match, the parent rows pinned at the top of the tree and each book labelled with its id and title" /></a>
 </p>
+
+**Load and check**
+- **Paste, open or drop** a file, or load a built-in sample: a small bookshop, or a large export of 1,000 orders (about 5 MB) generated in the browser.
+- **Validate** as you type: syntax errors show the exact line and column, and *Go to error* jumps there. If the input breaks, the tree keeps showing the last valid JSON.
+- **Format and minify**: pretty-print with two-space indentation or strip all whitespace. Numbers and strings are kept exactly as written, so large integers never lose precision.
+- **Wrap** long lines so minified JSON never needs sideways scrolling, then **copy**, **download** or **clear** the input from the toolbar.
+
+**Explore the tree**
+- **Fold and unfold** any object or array, or use *Expand all* and *Collapse all*. Folded nodes show how many keys or items they hold.
+- **Sticky parent rows**: while you scroll, the objects and arrays you are inside stay pinned at the top of the tree, so a deep or very long item never loses its context. Click a pinned row to jump back to it.
+- **Item labels**: every object inside an array shows a short label next to its index, such as `12: { orderId: "ORD-100013" }`, on open rows, folded rows and pinned rows alike.
+  - If exactly one key has a different value in every item, it becomes the label automatically. Key names are never guessed, so any JSON works.
+  - Otherwise the label previews the item's first two fields.
+  - Hover any key inside an item and press *Label items* to choose the label yourself (*Unlabel* undoes it). The choice applies to that array wherever it repeats, for example the line items of every order.
+- **Path of the selection**: the status bar shows the selected node's path, such as `$.books[2].title`, with *Copy path* and *Copy value* buttons.
+
+**Search and find**
+- **Search keys, values or both**, with optional case matching. Matches are highlighted, and matches inside folded nodes are unfolded automatically.
+- **Step through matches** with *Next* and *Previous* (<kbd>Enter</kbd> / <kbd>Shift</kbd>+<kbd>Enter</kbd>), with a running `7 / 651` counter.
+- **Know where each match is**: a strip above the tree names every array item that holds the current match, with its label, for example `orders[12] orderId: "ORD-100013" › events[1] …`. Click any part to jump to that item.
+- **Fast on huge files**: search runs as a **WebGPU compute shader** that checks every position of the text in parallel, so search time barely grows with file size. The status bar reports how long it took.
+
+**See the whole structure on the Canvas**
+- *Canvas* opens a full-screen map of the whole document, with every object and array laid out in compact columns and zoomed out to fit one screen.
+- Each array is drawn as one merged item that combines every key found across all its items, with sample values from your data. Keys missing from some items are marked `?`, and keys holding more than one type list them.
+- Click a name to zoom to it and see its full path, ready to copy. Fold and unfold branches, choose how many levels to show, and hide or show values.
+- Zoom with <kbd>Ctrl</kbd>/<kbd>⌘</kbd> and the scroll wheel, a trackpad pinch, <kbd>+</kbd> and <kbd>−</kbd>, or the zoom buttons. Drag or scroll to move around, and *Show all* (<kbd>0</kbd>) zooms back out. Zooming never rearranges the map.
+
+**Edit and copy**
+- **Edit in place**: double-click a key or value in the tree to change it. The input on the left updates to match.
+- **Copy** any key or value from a row's hover buttons. Strings copy as plain text, and objects and arrays copy as formatted JSON.
+
+**Built for large JSON**
+- Parsing runs in a **Web Worker**, so the page keeps responding while a large document is read.
+- The parser records where each key and value sits in the original text in compact typed arrays, instead of building millions of JavaScript objects.
+- The tree only draws the rows on screen, so scrolling stays smooth with millions of nodes. Files too large to edit as text are kept out of the text box, and the tree stays fully usable.
+
+| Key | Action |
+|---|---|
+| <kbd>Ctrl</kbd>/<kbd>⌘</kbd> + <kbd>F</kbd> | Search the tree |
+| <kbd>Enter</kbd> / <kbd>Shift</kbd> + <kbd>Enter</kbd> | Next / previous match |
+| <kbd>↑</kbd> <kbd>↓</kbd> | Move the selection in the tree |
+| <kbd>→</kbd> / <kbd>←</kbd> | Expand / collapse the selected node |
+| <kbd>Enter</kbd> in the tree | Edit the selected value |
+| <kbd>Esc</kbd> | Cancel an edit or clear the search |
+| <kbd>Enter</kbd> on a canvas name | Zoom to it |
+| <kbd>+</kbd> / <kbd>−</kbd> / <kbd>0</kbd> on the canvas | Zoom in / zoom out / show everything |
+| <kbd>Esc</kbd> on the canvas | Close the canvas |
+
+Search needs a browser with WebGPU: recent Chrome, Edge or Safari, or Firefox on Windows. Viewing, formatting, editing and the canvas work in any modern browser. [How the GPU search works](https://gpuengine.github.io/site/articles/gpu-text-search/) explains the compute shader step by step.
 
 ---
 
@@ -298,7 +352,7 @@ No. Every game, tool and tutorial runs in the browser tab, and the tools process
 
 ## 🔎 Keywords
 
-webgpu, wgsl, webgpu tutorial, learn webgpu, webgpu examples, webgpu 3d library, javascript 3d library, webgpu game engine, browser game engine, three.js alternative, lightweight 3d engine, webgpu shadows, shadow mapping, compute shaders, gpu compute, webgpu vs webgl, webgl2 benchmark, browser games, free online driving game, open world browser game, procedural city generation, procedural generation, road graph, traffic simulation, car physics, arcade vehicle physics, character controller, web workers, world streaming, json viewer, json editor, json formatter, json validator, large json viewer, gpu text search, css generator, box shadow generator, gradient generator, clip-path generator, cubic bezier editor, oklch color picker, free developer tools, webgpu specification, wgsl specification, webgpu documentation, mdn webgpu, webgpu browser support, webgpu samples, dawn, wgpu, vulkan, metal, direct3d 12, gpu programming, nvidia nsight, amd gpuopen, wgpu3d, gpuengine, city drive
+webgpu, wgsl, webgpu tutorial, learn webgpu, webgpu examples, webgpu 3d library, javascript 3d library, webgpu game engine, browser game engine, three.js alternative, lightweight 3d engine, webgpu shadows, shadow mapping, compute shaders, gpu compute, webgpu vs webgl, webgl2 benchmark, browser games, free online driving game, open world browser game, procedural city generation, procedural generation, road graph, traffic simulation, car physics, arcade vehicle physics, character controller, web workers, world streaming, json viewer, json editor, json formatter, json validator, json minifier, large json viewer, json tree viewer, json search, search json keys and values, find in json, json path, json structure viewer, json canvas, json visualizer, json schema view, gpu text search, webgpu search, css generator, box shadow generator, gradient generator, clip-path generator, cubic bezier editor, oklch color picker, free developer tools, webgpu specification, wgsl specification, webgpu documentation, mdn webgpu, webgpu browser support, webgpu samples, dawn, wgpu, vulkan, metal, direct3d 12, gpu programming, nvidia nsight, amd gpuopen, wgpu3d, gpuengine, city drive
 
 ---
 

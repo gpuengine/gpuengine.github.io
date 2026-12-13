@@ -13,6 +13,9 @@ const WHEEL_DELTA_MODE = Object.freeze({ PIXEL: 0, LINE: 1, PAGE: 2 });
 const SCROLL_ALIGNMENT = Object.freeze({ CENTER: "center", NEAREST: "nearest" });
 const EDIT_ENCODING = Object.freeze({ DECODED_STRING: "decoded-string", RAW_STRING_CONTENT: "raw-string-content", RAW_LITERAL: "raw-literal" });
 const LINE_BREAK_PATTERN = /[\n\r]/;
+const MAX_STICKY_ROWS = 5;
+const MIN_VIEWPORT_ROWS_PER_STICKY_ROW = 3;
+const LABEL_SOURCE = Object.freeze({ CHOSEN: "chosen", DETECTED: "detected", PREVIEW: "preview" });
 
 const TYPE_CLASS_NAMES = {
   [NODE_TYPE.NULL]: "is-null",
@@ -31,6 +34,7 @@ export class JsonTreeView extends LitElement {
     isEditable: { type: Boolean },
     placeholderText: { type: String },
     rowProvider: { attribute: false },
+    stickyRowProvider: { attribute: false },
     nodeTextProvider: { attribute: false },
     editHandler: { attribute: false },
     editState: { state: true }
@@ -184,6 +188,49 @@ export class JsonTreeView extends LitElement {
       font: 12px system-ui, sans-serif;
     }
 
+    .sticky-header {
+      position: sticky;
+      top: 0;
+      z-index: 2;
+      height: 0;
+    }
+
+    .sticky-rows {
+      background: var(--surface);
+      border-bottom: 1px solid var(--line);
+      box-shadow: 0 3px 8px rgb(0 0 0 / 0.18);
+    }
+
+    .sticky-rows:empty {
+      display: none;
+    }
+
+    .sticky-row {
+      cursor: pointer;
+    }
+
+    .item-label {
+      margin-left: 0.5rem;
+      padding: 0 0.35rem;
+      border: 1px solid var(--line);
+      border-radius: 4px;
+      background: var(--surface-raised);
+      font-size: 12px;
+    }
+
+    .item-label.is-chosen, .item-label.is-detected {
+      border-color: var(--accent);
+    }
+
+    .item-label.is-preview {
+      border-style: dashed;
+      opacity: 0.8;
+    }
+
+    .label-key {
+      color: var(--json-key);
+    }
+
     .placeholder {
       position: absolute;
       inset: 0;
@@ -205,6 +252,10 @@ export class JsonTreeView extends LitElement {
   #renderedRange = { start: 0, end: 0 };
   #isFetchingRows = false;
   #failedRevision = -1;
+  #stickyRows = [];
+  #stickyRequestKey = "";
+  #isFetchingStickyRows = false;
+  #firstRowUnderStickySlots = 0;
   #resizeObserver = new ResizeObserver(([entry]) => {
     this.#viewportHeightPx = entry.contentRect.height;
     this.requestUpdate();
@@ -220,6 +271,7 @@ export class JsonTreeView extends LitElement {
     this.isEditable = false;
     this.placeholderText = "";
     this.rowProvider = null;
+    this.stickyRowProvider = null;
     this.nodeTextProvider = null;
     this.editHandler = null;
     this.editState = null;
@@ -247,6 +299,7 @@ export class JsonTreeView extends LitElement {
   updated() {
     if (this.editState?.needsFocus) this.#focusInlineEditor();
     this.#loadMissingRows();
+    this.#loadStickyRows();
   }
 
   focusTree() {
@@ -262,13 +315,15 @@ export class JsonTreeView extends LitElement {
       return;
     }
     const currentOffset = this.#currentVirtualOffsetPx();
-    if (rowTopPx < currentOffset) this.#scrollToVirtualOffset(rowTopPx);
+    const stickyHeightPx = this.#stickyRows.length * ROW_HEIGHT_PX;
+    if (rowTopPx < currentOffset + stickyHeightPx) this.#scrollToVirtualOffset(rowTopPx - stickyHeightPx);
     else if (rowTopPx + ROW_HEIGHT_PX > currentOffset + viewportPx) this.#scrollToVirtualOffset(rowTopPx + ROW_HEIGHT_PX - viewportPx);
   }
 
   render() {
     const virtualOffsetPx = this.#currentVirtualOffsetPx();
     const firstVisibleRow = Math.floor(virtualOffsetPx / ROW_HEIGHT_PX);
+    this.#firstRowUnderStickySlots = Math.ceil(virtualOffsetPx / ROW_HEIGHT_PX);
     const visibleRowCount = Math.ceil(this.#viewportHeightPx / ROW_HEIGHT_PX) + 1;
     const start = Math.max(0, firstVisibleRow - DOM_OVERSCAN_ROWS);
     const end = Math.min(this.rowCount, firstVisibleRow + visibleRowCount + DOM_OVERSCAN_ROWS);
@@ -280,6 +335,7 @@ export class JsonTreeView extends LitElement {
     return html`
       <div class="scroller" tabindex="0" role="tree" aria-label="JSON tree"
         @scroll=${this.#handleScroll} @keydown=${this.#handleKeyDown} @click=${this.#handleClick} @dblclick=${this.#handleDoubleClick}>
+        ${this.#renderStickyHeader()}
         <div style="height: ${this.#scrollHeightPx()}px"></div>
         <div class="rows" style="transform: translateY(${rowsTopPx}px)">${rowIndices.map((rowIndex) => this.#renderRow(rowIndex))}</div>
       </div>
@@ -298,9 +354,22 @@ export class JsonTreeView extends LitElement {
       style="padding-left: ${ROW_START_PADDING_PX + row.depth * INDENT_PX}px">${this.#renderRowContent(row, isContainer)}${this.#renderCopyActions(row)}</div>`;
   }
 
+  #renderStickyHeader() {
+    if (this.rowCount === 0) return nothing;
+    return html`<div class="sticky-header"><div class="sticky-rows" role="group" aria-label="Where the top of the view is in the tree"
+      @click=${this.#handleStickyClick}>${this.#stickyRows.map((row, level) => this.#renderStickyRow(row, level))}</div></div>`;
+  }
+
+  #renderStickyRow(row, level) {
+    const isContainer = row.type === NODE_TYPE.ARRAY || row.type === NODE_TYPE.OBJECT;
+    return html`<div class="row sticky-row" data-sticky-level=${level} title="Go to this line"
+      style="padding-left: ${ROW_START_PADDING_PX + row.depth * INDENT_PX}px">${this.#renderRowContent(row, isContainer)}</div>`;
+  }
+
   #renderCopyActions(row) {
     if (row.isClosing || this.editState?.nodeIndex === row.nodeIndex) return nothing;
     return html`<span class="row-actions">
+      ${this.#renderLabelAction(row)}
       ${row.keyText !== null ? html`<button class="copy-button" type="button" data-copy="key" title="Copy key">Copy key</button>` : nothing}
       <button class="copy-button" type="button" data-copy="value" title="Copy value">Copy value</button>
     </span>`;
@@ -314,8 +383,9 @@ export class JsonTreeView extends LitElement {
     const opening = html`<span class="punctuation">${openingBracket(row.type)}</span>`;
     if (row.childCount === 0) return html`<span class="toggle-spacer"></span>${label}${opening}<span class="punctuation">${closingBracket(row.type)}</span>${comma}`;
     const toggle = html`<span class="toggle" data-action="toggle">${row.isCollapsed ? "▸" : "▾"}</span>`;
-    if (!row.isCollapsed) return html`${toggle}${label}${opening}`;
-    return html`${toggle}${label}${opening}<span class="collapsed-summary" data-action="toggle">…</span><span class="punctuation">${closingBracket(row.type)}</span>${comma}<span class="child-count">${describeChildCount(row)}</span>`;
+    const itemLabel = this.#renderItemLabel(row.itemLabel);
+    if (!row.isCollapsed) return html`${toggle}${label}${opening}${itemLabel}`;
+    return html`${toggle}${label}${opening}${itemLabel}<span class="collapsed-summary" data-action="toggle">…</span><span class="punctuation">${closingBracket(row.type)}</span>${comma}<span class="child-count">${describeChildCount(row)}</span>`;
   }
 
   #renderLabel(row) {
@@ -325,6 +395,20 @@ export class JsonTreeView extends LitElement {
     }
     if (row.arrayPosition !== null) return html`<span class="array-position">${row.arrayPosition}</span><span class="punctuation">: </span>`;
     return nothing;
+  }
+
+  #renderItemLabel(itemLabel) {
+    if (!itemLabel) return nothing;
+    const fields = itemLabel.fields.map((field, position) => html`${position > 0 ? ", " : ""}<span class="label-key">${field.keyText}</span><span
+      class="punctuation">: </span><span class=${TYPE_CLASS_NAMES[field.type]}>${this.#highlight(field.valueText)}${field.isValueTruncated ? "…" : ""}</span>`);
+    return html`<span class="item-label is-${itemLabel.source}" title=${describeLabelSource(itemLabel)}>${fields}</span>`;
+  }
+
+  #renderLabelAction(row) {
+    if (!row.labelAction) return nothing;
+    const isLabel = row.labelAction === "label";
+    const title = isLabel ? "Label every item of this array by this key" : "Stop labelling the items by this key";
+    return html`<button class="copy-button" type="button" data-label-action=${row.labelAction} title=${title}>${isLabel ? "Label items" : "Unlabel"}</button>`;
   }
 
   #renderPrimitiveValue(row) {
@@ -410,6 +494,25 @@ export class JsonTreeView extends LitElement {
     return maxVirtualOffsetPx / maxScrollTopPx;
   }
 
+  async #loadStickyRows() {
+    if (!this.stickyRowProvider || this.rowCount === 0 || this.#isFetchingStickyRows) return;
+    const maxStickyRows = Math.min(MAX_STICKY_ROWS, Math.floor(this.#viewportHeightPx / ROW_HEIGHT_PX / MIN_VIEWPORT_ROWS_PER_STICKY_ROW));
+    const firstRow = this.#firstRowUnderStickySlots;
+    const requestKey = `${this.layoutRevision}:${firstRow}:${maxStickyRows}`;
+    if (requestKey === this.#stickyRequestKey) return;
+    this.#stickyRequestKey = requestKey;
+    this.#isFetchingStickyRows = true;
+    try {
+      const { layoutRevision, rows } = await this.stickyRowProvider(firstRow, maxStickyRows);
+      if (layoutRevision === this.layoutRevision) this.#stickyRows = rows;
+    } catch {
+      this.#stickyRows = [];
+    } finally {
+      this.#isFetchingStickyRows = false;
+      this.requestUpdate();
+    }
+  }
+
   async #loadMissingRows() {
     const { start, end } = this.#renderedRange;
     if (this.#isFetchingRows || !this.rowProvider || this.rowCount === 0) return;
@@ -445,6 +548,11 @@ export class JsonTreeView extends LitElement {
   #handleClick(event) {
     const row = this.#rowFromEvent(event);
     if (!row) return;
+    const labelButton = event.target.closest("[data-label-action]");
+    if (labelButton) {
+      this.#emit("item-label-change", { nodeIndex: row.nodeIndex, action: labelButton.dataset.labelAction });
+      return;
+    }
     const copyButton = event.target.closest("[data-copy]");
     if (copyButton) {
       this.#emit("node-copy", { nodeIndex: row.nodeIndex, part: copyButton.dataset.copy });
@@ -452,6 +560,19 @@ export class JsonTreeView extends LitElement {
     }
     if (event.target.closest("[data-action=toggle]")) this.#emit("node-toggle", { nodeIndex: row.nodeIndex });
     this.#emit("node-select", { nodeIndex: row.nodeIndex });
+  }
+
+  #handleStickyClick(event) {
+    event.stopPropagation();
+    const stickyElement = event.target.closest("[data-sticky-level]");
+    if (!stickyElement) return;
+    const level = Number(stickyElement.dataset.stickyLevel);
+    const row = this.#stickyRows[level];
+    if (!row) return;
+    this.#scrollToVirtualOffset((row.rowIndex - level) * ROW_HEIGHT_PX);
+    if (event.target.closest("[data-action=toggle]")) this.#emit("node-toggle", { nodeIndex: row.nodeIndex });
+    this.#emit("node-select", { nodeIndex: row.nodeIndex });
+    this.focusTree();
   }
 
   #handleDoubleClick(event) {
@@ -574,6 +695,13 @@ function openingBracket(type) {
 
 function closingBracket(type) {
   return type === NODE_TYPE.OBJECT ? "}" : "]";
+}
+
+function describeLabelSource({ source, fields }) {
+  const keyText = fields[0].keyText;
+  if (source === LABEL_SOURCE.CHOSEN) return `Items are labelled by "${keyText}", the key you chose. Hover that key and press Unlabel to undo.`;
+  if (source === LABEL_SOURCE.DETECTED) return `Labelled by "${keyText}": the only key whose value is different in every item. Hover another key and press Label items to choose it.`;
+  return "No key identifies these items for sure, so the first fields are shown. Hover a key inside an item and press Label items to choose one.";
 }
 
 function describeChildCount(row) {
